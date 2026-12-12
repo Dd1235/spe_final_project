@@ -1,0 +1,464 @@
+// Package loadgen drives constant-rate charges at payments-api and proves, by auditing every
+// accepted idempotency key afterwards, how many payments were lost or duplicated.
+package loadgen
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Options configure a run.
+type Options struct {
+	Target      string
+	Rate        float64       // new charges per second
+	Duration    time.Duration // 0 = until ctx ends
+	RetryFrac   float64       // share of accepted charges submitted again with the same key
+	Merchants   int
+	Customers   int
+	MaxInflight int
+	MaxAttempts int
+	Timeout     time.Duration
+	Report      time.Duration
+	Rebalance   time.Duration // close idle connections this often so new pods get traffic
+	AuditDelay  time.Duration
+	RunID       string
+	Label       string
+}
+
+// Counters are cumulative for the run.
+type Counters struct {
+	Keys       atomic.Int64 // charges started
+	Accepted   atomic.Int64 // got a 2xx for the first submission (possibly after retries)
+	Failed     atomic.Int64 // never got a 2xx
+	Attempts   atomic.Int64
+	HTTP5xx    atomic.Int64
+	HTTP4xx    atomic.Int64
+	NetErrors  atomic.Int64
+	Replays    atomic.Int64 // duplicate submissions answered as replays (200)
+	DupCreated atomic.Int64 // duplicate submissions that created a second payment (201)
+	Skipped    atomic.Int64 // not sent because MaxInflight was reached
+	Audited    atomic.Int64
+	Lost       atomic.Int64 // accepted, but no payment exists
+	Duplicated atomic.Int64 // extra payments beyond one per key
+	Declined   atomic.Int64
+}
+
+// Summary is the final result of a run.
+type Summary struct {
+	RunID      string           `json:"run_id"`
+	Label      string           `json:"label"`
+	Rate       float64          `json:"target_rate"`
+	DurationS  float64          `json:"duration_s"`
+	Keys       int64            `json:"keys"`
+	Accepted   int64            `json:"accepted"`
+	Failed     int64            `json:"failed"`
+	Lost       int64            `json:"lost"`
+	Duplicated int64            `json:"duplicated"`
+	DupCreated int64            `json:"dup_created"`
+	Replays    int64            `json:"replays"`
+	Audited    int64            `json:"audited"`
+	HTTP5xx    int64            `json:"http_5xx"`
+	NetErrors  int64            `json:"net_errors"`
+	Skipped    int64            `json:"skipped"`
+	P50        float64          `json:"p50_ms"`
+	P95        float64          `json:"p95_ms"`
+	P99        float64          `json:"p99_ms"`
+	Max        float64          `json:"max_ms"`
+	Versions   map[string]int64 `json:"versions"`
+}
+
+// Runner executes one run.
+type Runner struct {
+	Opt Options
+	Log *slog.Logger
+
+	C        Counters
+	lat      *Histogram
+	interval atomic.Pointer[Histogram] // swapped every report interval
+	client   *http.Client
+	tr       *http.Transport
+
+	vmu      sync.Mutex
+	versions map[string]int64
+
+	amu   sync.Mutex
+	audit []pendingKey
+}
+
+type pendingKey struct {
+	key  string
+	done time.Time
+}
+
+type charge struct {
+	CustomerID  string `json:"customer_id"`
+	MerchantID  string `json:"merchant_id"`
+	AmountMinor int64  `json:"amount_minor"`
+}
+
+// New prepares a runner.
+func New(opt Options, log *slog.Logger) *Runner {
+	tr := &http.Transport{MaxIdleConns: 512, MaxIdleConnsPerHost: 256, IdleConnTimeout: 30 * time.Second}
+	r := &Runner{
+		Opt: opt, Log: log, lat: NewHistogram(),
+		tr: tr, client: &http.Client{Transport: tr, Timeout: opt.Timeout}, versions: map[string]int64{},
+	}
+	r.interval.Store(NewHistogram())
+	return r
+}
+
+// Run drives load until Duration elapses or ctx ends, then audits every accepted key.
+func (r *Runner) Run(ctx context.Context) Summary {
+	start := time.Now()
+	runCtx := ctx
+	if r.Opt.Duration > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, r.Opt.Duration)
+		defer cancel()
+	}
+
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, r.Opt.MaxInflight)
+	auditDone := make(chan struct{})
+	go func() { r.auditLoop(runCtx); close(auditDone) }()
+	go r.reportLoop(runCtx)
+	go r.rebalanceLoop(runCtx)
+
+	gap := time.Duration(float64(time.Second) / r.Opt.Rate)
+	next := time.Now()
+	for i := 0; ; i++ {
+		if d := time.Until(next); d > 0 {
+			select {
+			case <-runCtx.Done():
+			case <-time.After(d):
+			}
+		}
+		if runCtx.Err() != nil {
+			break
+		}
+		next = next.Add(gap)
+		select {
+		case sem <- struct{}{}:
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				r.oneCharge(ctx, i)
+			}(i)
+		default:
+			r.C.Skipped.Add(1)
+		}
+	}
+
+	// Let in-flight charges (and their duplicate submissions) finish, then audit the rest.
+	waitCh := make(chan struct{})
+	go func() { wg.Wait(); close(waitCh) }()
+	select {
+	case <-waitCh:
+	case <-time.After(60 * time.Second):
+		r.Log.Warn("in-flight charges did not finish within 60s")
+	}
+	<-auditDone
+	elapsed := time.Since(start)
+	time.Sleep(r.Opt.AuditDelay)
+	r.flushAudit(context.Background(), true)
+
+	return r.summary(elapsed)
+}
+
+func (r *Runner) oneCharge(ctx context.Context, i int) {
+	key := fmt.Sprintf("%s-%07d", r.Opt.RunID, i)
+	body := r.randomCharge()
+	r.C.Keys.Add(1)
+
+	accepted := false
+	for attempt := 1; attempt <= r.Opt.MaxAttempts; attempt++ {
+		code, err := r.post(ctx, key, body, attempt == 1)
+		if err == nil && code >= 200 && code < 300 {
+			accepted = true
+			break
+		}
+		if err == nil && code >= 400 && code < 500 {
+			break // a client error will not fix itself on retry
+		}
+		select {
+		case <-ctx.Done():
+			attempt = r.Opt.MaxAttempts
+		case <-time.After(time.Duration(attempt) * 150 * time.Millisecond):
+		}
+	}
+	if !accepted {
+		r.C.Failed.Add(1)
+		return
+	}
+	r.C.Accepted.Add(1)
+
+	// Simulated network retry: the client never saw our 2xx, so it sends the same request again.
+	if rand.Float64() < r.Opt.RetryFrac {
+		time.Sleep(time.Duration(rand.IntN(400)) * time.Millisecond)
+		for attempt := 1; attempt <= r.Opt.MaxAttempts; attempt++ {
+			code, err := r.post(ctx, key, body, false)
+			if err == nil && code == http.StatusOK {
+				r.C.Replays.Add(1)
+				break
+			}
+			if err == nil && code == http.StatusCreated {
+				r.C.DupCreated.Add(1)
+				break
+			}
+			if err == nil && code < 500 {
+				break
+			}
+			time.Sleep(time.Duration(attempt) * 150 * time.Millisecond)
+		}
+	}
+	r.amu.Lock()
+	r.audit = append(r.audit, pendingKey{key: key, done: time.Now()})
+	r.amu.Unlock()
+}
+
+func (r *Runner) randomCharge() []byte {
+	c := charge{
+		CustomerID: fmt.Sprintf("c-%04d", rand.IntN(r.Opt.Customers)),
+		MerchantID: fmt.Sprintf("m-%03d", rand.IntN(r.Opt.Merchants)),
+	}
+	switch x := rand.Float64(); {
+	case x < 0.60: // whole rupees, Rs 1 - Rs 2,000
+		c.AmountMinor = int64(1+rand.IntN(2000)) * 100
+	case x < 0.99: // arbitrary paise
+		c.AmountMinor = 100 + rand.Int64N(500_000)
+	case x < 0.995: // over the limit: declined
+		c.AmountMinor = 6_000_000
+	default: // blocked customer: declined
+		c.CustomerID = fmt.Sprintf("blocked-%03d", rand.IntN(50))
+		c.AmountMinor = 10_000
+	}
+	b, _ := json.Marshal(c)
+	return b
+}
+
+func (r *Runner) post(ctx context.Context, key string, body []byte, first bool) (int, error) {
+	r.C.Attempts.Add(1)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.Opt.Target+"/v1/payments", bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", key) // also lets net/http retry the POST on a dropped idle connection
+	t0 := time.Now()
+	resp, err := r.client.Do(req)
+	if err != nil {
+		r.C.NetErrors.Add(1)
+		return 0, err
+	}
+	var out struct {
+		Status string `json:"status"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&out)
+	_ = resp.Body.Close()
+	d := time.Since(t0)
+	if v := resp.Header.Get("X-App-Version"); v != "" {
+		r.vmu.Lock()
+		r.versions[v]++
+		r.vmu.Unlock()
+	}
+	switch {
+	case resp.StatusCode >= 500:
+		r.C.HTTP5xx.Add(1)
+	case resp.StatusCode >= 400:
+		r.C.HTTP4xx.Add(1)
+	default:
+		r.lat.Record(d)
+		r.interval.Load().Record(d)
+		if first && out.Status == "declined" {
+			r.C.Declined.Add(1)
+		}
+	}
+	return resp.StatusCode, nil
+}
+
+func (r *Runner) auditLoop(ctx context.Context) {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			r.flushAudit(ctx, false)
+		}
+	}
+}
+
+// flushAudit asks the API how many payments exist for each finished key.
+func (r *Runner) flushAudit(ctx context.Context, all bool) {
+	cutoff := time.Now().Add(-r.Opt.AuditDelay)
+	r.amu.Lock()
+	var batch []pendingKey
+	keep := r.audit[:0]
+	for _, k := range r.audit {
+		if all || k.done.Before(cutoff) {
+			batch = append(batch, k)
+		} else {
+			keep = append(keep, k)
+		}
+	}
+	r.audit = keep
+	r.amu.Unlock()
+
+	for len(batch) > 0 {
+		chunk := batch[:min(len(batch), 1000)]
+		err := r.auditChunk(ctx, chunk)
+		for try := 0; all && err != nil && try < 10; try++ { // final flush: try harder
+			time.Sleep(2 * time.Second)
+			err = r.auditChunk(context.Background(), chunk)
+		}
+		if err != nil {
+			r.Log.Warn("audit failed, will retry", "err", err, "keys", len(batch))
+			r.amu.Lock()
+			r.audit = append(r.audit, batch...)
+			r.amu.Unlock()
+			return
+		}
+		batch = batch[len(chunk):]
+	}
+}
+
+func (r *Runner) auditChunk(ctx context.Context, chunk []pendingKey) error {
+	keys := make([]string, len(chunk))
+	for i, k := range chunk {
+		keys[i] = k.key
+	}
+	b, _ := json.Marshal(map[string][]string{"keys": keys})
+	actx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(actx, http.MethodPost, r.Opt.Target+"/v1/audit/keys", bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("audit: HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Counts map[string]struct {
+			Total int64 `json:"total"`
+		} `json:"counts"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return err
+	}
+	for _, k := range keys {
+		c := out.Counts[k].Total
+		switch {
+		case c == 0:
+			r.C.Lost.Add(1)
+			r.Log.Error("lost payment", "idempotency_key", k)
+		case c > 1:
+			r.C.Duplicated.Add(c - 1)
+			r.Log.Error("duplicated payment", "idempotency_key", k, "count", c)
+		}
+	}
+	r.C.Audited.Add(int64(len(keys)))
+	return nil
+}
+
+func (r *Runner) reportLoop(ctx context.Context) {
+	t := time.NewTicker(r.Opt.Report)
+	defer t.Stop()
+	var lastKeys, last5xx, lastNet int64
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		h := r.interval.Swap(NewHistogram())
+		keys, e5, ne := r.C.Keys.Load(), r.C.HTTP5xx.Load(), r.C.NetErrors.Load()
+		r.Log.Info("loadgen_stats",
+			"run_id", r.Opt.RunID, "label", r.Opt.Label,
+			"rate", float64(keys-lastKeys)/r.Opt.Report.Seconds(),
+			"p50_ms", h.Quantile(0.50), "p99_ms", h.Quantile(0.99),
+			"http_5xx", e5-last5xx, "net_errors", ne-lastNet,
+			"accepted_total", r.C.Accepted.Load(), "failed_total", r.C.Failed.Load(),
+			"lost_total", r.C.Lost.Load(), "duplicated_total", r.C.Duplicated.Load(),
+			"versions", r.versionString())
+		lastKeys, last5xx, lastNet = keys, e5, ne
+	}
+}
+
+func (r *Runner) rebalanceLoop(ctx context.Context) {
+	if r.Opt.Rebalance <= 0 {
+		return
+	}
+	t := time.NewTicker(r.Opt.Rebalance)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			r.tr.CloseIdleConnections()
+		}
+	}
+}
+
+func (r *Runner) versionString() string {
+	r.vmu.Lock()
+	defer r.vmu.Unlock()
+	parts := make([]string, 0, len(r.versions))
+	for v, n := range r.versions {
+		parts = append(parts, fmt.Sprintf("%s=%d", v, n))
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ";")
+}
+
+func (r *Runner) summary(elapsed time.Duration) Summary {
+	r.vmu.Lock()
+	vs := make(map[string]int64, len(r.versions))
+	for k, v := range r.versions {
+		vs[k] = v
+	}
+	r.vmu.Unlock()
+	return Summary{
+		RunID: r.Opt.RunID, Label: r.Opt.Label, Rate: r.Opt.Rate, DurationS: elapsed.Seconds(),
+		Keys: r.C.Keys.Load(), Accepted: r.C.Accepted.Load(), Failed: r.C.Failed.Load(),
+		Lost: r.C.Lost.Load(), Duplicated: r.C.Duplicated.Load(), DupCreated: r.C.DupCreated.Load(),
+		Replays: r.C.Replays.Load(), Audited: r.C.Audited.Load(), HTTP5xx: r.C.HTTP5xx.Load(),
+		NetErrors: r.C.NetErrors.Load(), Skipped: r.C.Skipped.Load(),
+		P50: r.lat.Quantile(0.50), P95: r.lat.Quantile(0.95), P99: r.lat.Quantile(0.99), Max: r.lat.Max(),
+		Versions: vs,
+	}
+}
+
+// CSVHeader and CSVRow write summaries to results/*.csv.
+const CSVHeader = "timestamp,label,run_id,target_rate,duration_s,keys,accepted,failed,lost,duplicated,dup_created,replays,http_5xx,net_errors,skipped,p50_ms,p95_ms,p99_ms,max_ms,versions"
+
+func (s Summary) CSVRow(ts time.Time) string {
+	vs := make([]string, 0, len(s.Versions))
+	for v, n := range s.Versions {
+		vs = append(vs, fmt.Sprintf("%s=%d", v, n))
+	}
+	sort.Strings(vs)
+	return fmt.Sprintf("%s,%s,%s,%.0f,%.1f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%s",
+		ts.UTC().Format(time.RFC3339), s.Label, s.RunID, s.Rate, s.DurationS, s.Keys, s.Accepted, s.Failed,
+		s.Lost, s.Duplicated, s.DupCreated, s.Replays, s.HTTP5xx, s.NetErrors, s.Skipped,
+		s.P50, s.P95, s.P99, s.Max, strings.Join(vs, ";"))
+}

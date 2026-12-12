@@ -1,0 +1,87 @@
+# Local development stack: everything except Kubernetes, Vault and ELK.
+#   docker compose up -d --build          # status page on http://localhost:8088
+#   docker compose run --rm loadgen -rate 100 -duration 1m
+name: tally
+
+x-app: &app
+  image: ${TALLY_IMAGE:-tally:dev}
+  restart: unless-stopped
+  environment: &app-env
+    DATABASE_URL: postgres://tally:tally@postgres:5432/tally?sslmode=disable
+    KAFKA_BROKERS: kafka:9092
+    APP_VERSION: ${APP_VERSION:-local}
+  depends_on:
+    migrate: { condition: service_completed_successfully }
+    kafka: { condition: service_healthy }
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tally
+      POSTGRES_PASSWORD: tally          # local only; in Kubernetes the password comes from Vault
+      POSTGRES_DB: tally
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tally -d tally"]
+      interval: 3s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:4.3.2
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  migrate:
+    image: ${TALLY_IMAGE:-tally:dev}
+    build:
+      context: .
+      args: { VERSION: "${APP_VERSION:-local}" }
+    entrypoint: ["/usr/local/bin/migrate"]
+    environment: *app-env
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  payments-api:
+    <<: *app
+    entrypoint: ["/usr/local/bin/payments-api"]
+    ports: ["127.0.0.1:8088:8080"]
+
+  outbox-relay:
+    <<: *app
+    entrypoint: ["/usr/local/bin/outbox-relay"]
+
+  balance-projector:
+    <<: *app
+    entrypoint: ["/usr/local/bin/balance-projector"]
+
+  reconciler:
+    <<: *app
+    entrypoint: ["/usr/local/bin/reconciler"]
+
+  loadgen:
+    image: ${TALLY_IMAGE:-tally:dev}
+    profiles: ["tools"]
+    entrypoint: ["/usr/local/bin/loadgen", "-target", "http://payments-api:8080"]
+    depends_on: [payments-api]
+
+volumes:
+  pgdata:

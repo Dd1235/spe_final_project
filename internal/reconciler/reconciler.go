@@ -1,0 +1,233 @@
+// Package reconciler checks the ledger invariants and reports violations per app_version.
+// Its log lines are what the Jenkins canary gate reads from Elasticsearch.
+package reconciler
+
+import (
+	"context"
+	"log/slog"
+	"sort"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Dd1235/spe_final_project/internal/fees"
+)
+
+// Global is the app_version label for invariants that cannot be attributed to one release.
+const Global = "global"
+
+// Result is one invariant for one app_version.
+type Result struct {
+	Invariant  string
+	AppVersion string
+	Violations int64
+	Checked    int64
+}
+
+// Reconciler runs the checks on an interval.
+type Reconciler struct {
+	Pool     *pgxpool.Pool
+	Window   time.Duration // I1-I4 look at payments created in this window
+	Interval time.Duration
+	I6Every  int // run I6 (a join over every merchant posting) every N cycles
+
+	Version string       // the reconciler's own version
+	Log     *slog.Logger // operational logs
+	Report  *slog.Logger // invariant lines; carries no app_version of its own
+}
+
+// Run checks until ctx ends.
+func (r *Reconciler) Run(ctx context.Context) error {
+	t := time.NewTicker(r.Interval)
+	defer t.Stop()
+	for cycle := 0; ; cycle++ {
+		withI6 := r.I6Every <= 1 || cycle%r.I6Every == 0
+		start := time.Now()
+		results, err := r.Check(ctx, withI6)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			r.Log.Error("reconciliation failed", "err", err)
+		}
+		for _, res := range results {
+			lvl := slog.LevelInfo
+			if res.Violations > 0 {
+				lvl = slog.LevelError
+			}
+			r.Report.Log(ctx, lvl, "invariant_check",
+				"invariant", res.Invariant, "app_version", res.AppVersion,
+				"violations", res.Violations, "checked", res.Checked,
+				"window_s", int(r.Window.Seconds()), "reconciler_version", r.Version)
+		}
+		if err == nil {
+			r.Log.Info("reconciliation_done", "results", len(results), "duration_ms", time.Since(start).Milliseconds(), "with_i6", withI6)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+// Check runs every invariant inside one repeatable-read snapshot, so the checks agree with
+// each other even while writes continue.
+func (r *Reconciler) Check(ctx context.Context, withI6 bool) ([]Result, error) {
+	tx, err := r.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	secs := r.Window.Seconds()
+	var out []Result
+	add := func(inv string, rows []Result) {
+		for i := range rows {
+			rows[i].Invariant = inv
+		}
+		out = append(out, rows...)
+	}
+	query := func(inv, sql string) error {
+		rows, err := perVersion(ctx, tx, sql, secs)
+		if err == nil {
+			add(inv, rows)
+		}
+		return err
+	}
+
+	// I1: every journal entry balances (per version, in window) and the whole ledger sums to zero.
+	if err := query("I1", `
+		SELECT p.app_version, count(*) FILTER (WHERE s.total <> 0), count(*)
+		FROM payments p
+		JOIN journal_entries je ON je.payment_id = p.id
+		CROSS JOIN LATERAL (SELECT COALESCE(SUM(amount_minor), 0) AS total FROM postings WHERE entry_id = je.id) s
+		WHERE p.created_at > now() - make_interval(secs => $1)
+		GROUP BY p.app_version`); err != nil {
+		return nil, err
+	}
+	var sum, n int64
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(amount_minor), 0)::bigint, count(*) FROM postings`).Scan(&sum, &n); err != nil {
+		return nil, err
+	}
+	out = append(out, Result{Invariant: "I1", AppVersion: Global, Violations: boolInt(sum != 0), Checked: n})
+
+	// I2: a succeeded payment has exactly one journal entry; a declined one has none.
+	if err := query("I2", `
+		SELECT p.app_version,
+		       count(*) FILTER (WHERE (p.status = 'succeeded' AND e.n <> 1) OR (p.status = 'declined' AND e.n <> 0)),
+		       count(*)
+		FROM payments p
+		CROSS JOIN LATERAL (SELECT count(*) AS n FROM journal_entries WHERE payment_id = p.id) e
+		WHERE p.created_at > now() - make_interval(secs => $1)
+		GROUP BY p.app_version`); err != nil {
+		return nil, err
+	}
+
+	// I3: the stored fee is what fees.Compute says, evaluated here in Go with the same function.
+	i3, err := r.checkFees(ctx, tx, secs)
+	if err != nil {
+		return nil, err
+	}
+	add("I3", i3)
+
+	// I4: no two succeeded payments for the same merchant, client key and request body.
+	if err := query("I4", `
+		WITH recent AS (
+			SELECT merchant_id, client_key, request_hash, app_version FROM payments
+			WHERE status = 'succeeded' AND created_at > now() - make_interval(secs => $1)),
+		dups AS (
+			SELECT merchant_id, client_key, request_hash FROM recent
+			GROUP BY 1, 2, 3 HAVING count(*) > 1)
+		SELECT r.app_version, count(d.client_key), count(*)
+		FROM recent r LEFT JOIN dups d USING (merchant_id, client_key, request_hash)
+		GROUP BY r.app_version`); err != nil {
+		return nil, err
+	}
+
+	// I5: nothing waits in the outbox for more than 60 seconds.
+	var stuck, pending int64
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE created_at < now() - interval '60 seconds'), count(*)
+		FROM outbox WHERE published_at IS NULL`).Scan(&stuck, &pending); err != nil {
+		return nil, err
+	}
+	out = append(out, Result{Invariant: "I5", AppVersion: Global, Violations: stuck, Checked: pending})
+
+	// I6: each merchant's projected balance equals the sum of its postings for the events the
+	// projector has processed (processed_events and the balance change commit together).
+	if withI6 {
+		var bad, merchants int64
+		if err := tx.QueryRow(ctx, `
+			WITH ledger AS (
+				SELECT substr(po.account_id, 10) AS merchant_id, SUM(po.amount_minor) AS total
+				FROM postings po
+				JOIN journal_entries je ON je.id = po.entry_id
+				JOIN processed_events pe ON pe.payment_id = je.payment_id
+				WHERE po.account_id LIKE 'merchant:%'
+				GROUP BY 1)
+			SELECT count(*) FILTER (WHERE COALESCE(l.total, 0) <> COALESCE(b.balance_minor, 0)), count(*)
+			FROM ledger l FULL OUTER JOIN merchant_balances b ON b.merchant_id = l.merchant_id`).Scan(&bad, &merchants); err != nil {
+			return nil, err
+		}
+		out = append(out, Result{Invariant: "I6", AppVersion: Global, Violations: bad, Checked: merchants})
+	}
+
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Invariant < out[j].Invariant })
+	return out, nil
+}
+
+func (r *Reconciler) checkFees(ctx context.Context, tx pgx.Tx, secs float64) ([]Result, error) {
+	rows, err := tx.Query(ctx, `SELECT app_version, amount_minor, fee_minor, count(*) FROM payments
+		WHERE status = 'succeeded' AND created_at > now() - make_interval(secs => $1)
+		GROUP BY 1, 2, 3`, secs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byVersion := map[string]*Result{}
+	for rows.Next() {
+		var v string
+		var amount, fee, n int64
+		if err := rows.Scan(&v, &amount, &fee, &n); err != nil {
+			return nil, err
+		}
+		res := byVersion[v]
+		if res == nil {
+			res = &Result{AppVersion: v}
+			byVersion[v] = res
+		}
+		res.Checked += n
+		if fee != fees.Compute(amount) {
+			res.Violations += n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]Result, 0, len(byVersion))
+	for _, r := range byVersion {
+		out = append(out, *r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].AppVersion < out[j].AppVersion })
+	return out, nil
+}
+
+func perVersion(ctx context.Context, tx pgx.Tx, sql string, args ...any) ([]Result, error) {
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Result, error) {
+		var r Result
+		err := row.Scan(&r.AppVersion, &r.Violations, &r.Checked)
+		return r, err
+	})
+}
+
+func boolInt(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}

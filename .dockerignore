@@ -1,0 +1,15 @@
+.git
+.github
+.claude
+CLAUDE.md
+AGENTS.md
+ansible
+deploy
+elk
+jenkins
+results
+scripts
+docs
+*.md
+Dockerfile
+docker-compose*.yml

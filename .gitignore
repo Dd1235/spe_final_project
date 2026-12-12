@@ -1,0 +1,43 @@
+# --- AI agent / assistant files: never commit ---
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+AGENT.md
+GEMINI.md
+.claude/
+.cursor/
+.cursorrules
+.windsurfrules
+.aider*
+.codex/
+.continue/
+.github/copilot-instructions.md
+.github/instructions/
+.mcp.json
+
+# --- Go build output ---
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+
+# --- Local environment and secrets ---
+.env
+*.env
+!example.env
+*.pem
+*.key
+.vault-pass
+ansible/.vault_pass*
+vault-init.json
+
+# --- Loadgen / experiment scratch (results/*.csv are committed) ---
+results/tmp/
+
+# --- OS / editors ---
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.log
