@@ -70,7 +70,7 @@ A green tick on the delivery means Jenkins accepted it. If a delivery fails whil
 | Integration tests | any PostgreSQL-backed test fails (a throwaway `postgres:16-alpine` container per build) |
 | Trivy image scan | a fixable CRITICAL vulnerability in the image |
 | Deploy canary | migrations or the canary rollout fail |
-| Canary analysis → Roll back | any invariant violation for the canary's version, no traffic, or a worse 5xx rate than stable |
+| Canary analysis → Roll back | any invariant violation for the canary's version, no traffic, or a 5xx rate or p99 latency worse than the stable pods on the same traffic; the rollback archives a `remediate` dry run (`remediation-plan.txt`) |
 | Promote | the rolling update of stable fails |
 
 Deploy events (`canary_started`, `promoted`, `rollback`, `build_failed`) go to Logstash on port 8095 and show

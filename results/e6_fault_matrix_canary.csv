@@ -3,3 +3,4 @@ date,base_tag,fault,run,verdict,detect_s,rollback_s,canary_requests,canary_payme
 2026-12-14T09:07:48Z,529692e,clean,2,promote,179.9,6.3,4337,4229,0,""
 2026-12-14T09:11:39Z,529692e,clean,3,promote,179.8,8.0,4056,3917,0,""
 2026-12-14T09:15:29Z,529692e,clean,4,promote,179.2,6.5,4178,3833,0,""
+2026-12-14T09:19:18Z,529692e,clean,5,promote,179.8,6.5,4030,4074,0,""
