@@ -20,6 +20,8 @@ deploy_stable() {
 # start_loadgen <name> <rate> <duration> <label> [extra -e args...]
 start_loadgen() {
   local name=$1 rate=$2 dur=$3 label=$4; shift 4
+  # Only one load generator at a time, or runs contaminate each other.
+  k delete job -l app=loadgen --wait=true >/dev/null 2>&1 || true
   (cd "$ROOT/ansible" && ansible-playbook loadgen.yml -e image_repo="$IMAGE_REPO" -e image_tag="$IMAGE_TAG" \
      -e loadgen_name="$name" -e loadgen_rate="$rate" -e loadgen_duration="$dur" -e loadgen_label="$label" "$@" >/dev/null)
   k wait --for=jsonpath='{.status.active}'=1 "job/$name" --timeout=120s >/dev/null
@@ -27,7 +29,12 @@ start_loadgen() {
 
 # wait_loadgen <name> -> prints the loadgen summary JSON
 wait_loadgen() {
-  k wait --for=condition=complete "job/$1" --timeout=3600s >/dev/null 2>&1 || true
+  local st
+  for _ in $(seq 1 1440); do
+    st=$(k get job "$1" -o jsonpath='{.status.succeeded}{.status.failed}' 2>/dev/null)
+    [[ -n $st ]] && break
+    sleep 5
+  done
   k logs "job/$1" | python3 -c '
 import json, sys
 for line in sys.stdin:

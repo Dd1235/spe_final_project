@@ -1,0 +1,4 @@
+date,git_sha,condition,retry_frac,rate,keys,accepted,failed,lost,duplicated,http_5xx,net_errors,p50_ms,p99_ms,max_ms,replays
+2026-12-14T05:14:45Z,b83a617,idempotency-on,0.10,50,4500,4500,0,0,0,0,0,1.58,5.09,22.82,472
+2026-12-14T05:16:28Z,b83a617,idempotency-on,0.30,50,4501,4501,0,0,0,0,0,1.27,13.43,671.54,1319
+2026-12-14T05:47:47Z,b83a617,idempotency-off,0.10,50,4500,4500,0,0,452,0,0,1.61,4.7,17.75,0

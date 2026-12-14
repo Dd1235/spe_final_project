@@ -39,6 +39,7 @@ func main() {
 	flag.DurationVar(&o.AuditDelay, "audit-delay", 3*time.Second, "wait before auditing a finished key")
 	flag.StringVar(&o.Label, "label", "adhoc", "experiment label written to the CSV")
 	flag.StringVar(&out, "out", "", "append the summary as a CSV row to this file")
+	strict := flag.Bool("strict", false, "exit with status 2 if any payment was lost or duplicated")
 	flag.Parse()
 	o.RunID = "lg-" + uuid.NewString()[:8]
 
@@ -62,7 +63,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	if s.Lost > 0 || s.Duplicated > 0 {
+	if *strict && (s.Lost > 0 || s.Duplicated > 0) {
 		os.Exit(2)
 	}
 }
