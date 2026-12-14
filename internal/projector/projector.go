@@ -104,7 +104,7 @@ func (p *Projector) Apply(ctx context.Context, recs []*kgo.Record) (applied, dup
 				SET balance_minor = merchant_balances.balance_minor + EXCLUDED.balance_minor, updated_at = now()
 				RETURNING 1)
 			SELECT EXISTS (SELECT 1 FROM fresh)`,
-			e.EventID, e.PaymentID, e.MerchantID, e.MerchantAmountMinor, e.Type == events.TypeSucceeded, faults.On("projector_no_dedupe"))
+			e.EventID, e.PaymentID, e.MerchantID, e.MerchantAmountMinor, e.Type == events.TypeSucceeded || e.Type == events.TypeCorrected, faults.On("projector_no_dedupe"))
 	}
 	br := tx.SendBatch(ctx, b)
 	for range evts {

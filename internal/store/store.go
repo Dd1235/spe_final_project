@@ -131,6 +131,21 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) ([]string, err
 		if err != nil {
 			return applied, err
 		}
+		if strings.HasPrefix(string(body), noTxMarker) {
+			// Online DDL (CREATE INDEX CONCURRENTLY, VALIDATE CONSTRAINT) cannot run in a
+			// transaction block, so each statement runs alone. Such files must be idempotent: a
+			// crash half way re-runs them from the top.
+			for _, stmt := range splitStatements(string(body)) {
+				if _, err := conn.Exec(ctx, stmt); err != nil {
+					return applied, fmt.Errorf("%s: %w", name, err)
+				}
+			}
+			if _, err := conn.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, version); err != nil {
+				return applied, err
+			}
+			applied = append(applied, version)
+			continue
+		}
 		tx, err := conn.Begin(ctx)
 		if err != nil {
 			return applied, err
@@ -149,4 +164,25 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) ([]string, err
 		applied = append(applied, version)
 	}
 	return applied, nil
+}
+
+// noTxMarker, as a migration's first line, runs it statement by statement outside a transaction.
+const noTxMarker = "-- tally:no-transaction"
+
+// splitStatements splits a no-transaction migration on semicolons that end a line. Those files
+// hold plain DDL only (no functions or quoted semicolons).
+func splitStatements(body string) []string {
+	var out []string
+	for _, part := range strings.Split(body, ";\n") {
+		var lines []string
+		for _, l := range strings.Split(part, "\n") {
+			if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "--") {
+				lines = append(lines, l)
+			}
+		}
+		if stmt := strings.TrimSpace(strings.Join(lines, "\n")); stmt != "" {
+			out = append(out, strings.TrimSuffix(stmt, ";"))
+		}
+	}
+	return out
 }

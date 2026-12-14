@@ -20,10 +20,10 @@ P
 vault policy write migrate - <<'P'
 path "secret/data/tally/postgres-admin" { capabilities = ["read"] }
 P
-for svc in payments-api outbox-relay balance-projector reconciler; do
+for svc in payments-api outbox-relay balance-projector reconciler remediate; do
   printf 'path "database/creds/%s" { capabilities = ["read"] }\n' "$svc" | vault policy write "$svc" -
 done
-for sa in postgres migrate payments-api outbox-relay balance-projector reconciler; do
+for sa in postgres migrate payments-api outbox-relay balance-projector reconciler remediate; do
   vault write "auth/kubernetes/role/$sa" \
     bound_service_account_names="$sa" \
     bound_service_account_namespaces='{{ k8s_namespace }}' \
@@ -36,4 +36,4 @@ vault policy write jenkins - <<'P'
 path "secret/data/tally/dockerhub" { capabilities = ["read"] }
 P
 vault write auth/approle/role/jenkins token_policies=jenkins token_ttl=15m secret_id_ttl=0 >/dev/null
-echo "vault configured: kubernetes auth, kv secret/tally/*, roles for 6 service accounts, approle jenkins"
+echo "vault configured: kubernetes auth, kv secret/tally/*, roles for 7 service accounts, approle jenkins"

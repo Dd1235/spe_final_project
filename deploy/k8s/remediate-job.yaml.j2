@@ -1,0 +1,34 @@
+# Blast-radius report (dry run) or repair for a rolled-back release. See ansible/remediate.yml.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ remediate_job_name }}
+  namespace: {{ k8s_namespace }}
+  labels: { app: remediate, bad-version: "{{ bad_version | lower | regex_replace('[^a-z0-9.-]', '-') }}" }
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: { app: remediate, app.kubernetes.io/part-of: tally }
+      annotations:
+{% set vault_role = 'remediate' %}{% set vault_secret_path = 'database/creds/remediate' %}{% set vault_pre_populate_only = true %}
+{% include 'k8s/_vault.j2' %}
+    spec:
+      serviceAccountName: remediate
+      restartPolicy: Never
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: remediate
+          image: {{ image_repo }}:{{ image_tag }}
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/remediate", "-version", "{{ bad_version }}"{% if remediate_apply | bool %}, "-apply", "-reason", {{ remediate_reason | to_json }}{% endif %}]
+          env:
+            - { name: APP_VERSION, value: "{{ image_tag }}" }
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+{% include 'k8s/_dbenv.j2' %}
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 500m, memory: 128Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }

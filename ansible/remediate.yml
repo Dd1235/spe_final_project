@@ -1,0 +1,63 @@
+# Repair what a rolled-back release wrote to the ledger.
+#   ansible-playbook remediate.yml -e bad_version=<sha>                     # dry run: blast radius
+#   ansible-playbook remediate.yml -e bad_version=<sha> -e remediate_apply=true \
+#       -e remediate_reason="INC-42, approved by <name>"                      # post the corrections
+# Runs with the stable image (the fixed code), never the bad one. The dry run only reads; read
+# its report, have it reviewed, then apply. Applying twice corrects nothing twice.
+- name: Remediate a bad release
+  hosts: control
+  gather_facts: false
+  vars:
+    remediate_apply: false
+    remediate_reason: ""
+    remediate_job_name: "remediate-{{ 'apply' if remediate_apply | bool else 'plan' }}-{{ bad_version | lower | regex_replace('[^a-z0-9-]', '-') | truncate(30, True, '') }}"
+  tasks:
+    - name: Check the arguments
+      ansible.builtin.assert:
+        that:
+          - bad_version is defined and bad_version | length > 0
+          - not (remediate_apply | bool) or remediate_reason | length > 0
+        fail_msg: "bad_version is required, and remediate_reason is required with remediate_apply=true"
+
+    - name: Find the stable image
+      kubernetes.core.k8s_info:
+        context: "{{ kube_context }}"
+        kind: Deployment
+        name: payments-api
+        namespace: "{{ k8s_namespace }}"
+      register: stable
+
+    - name: Use the stable image tag
+      ansible.builtin.set_fact:
+        image_repo: "{{ stable.resources[0].spec.template.spec.containers[0].image.rsplit(':', 1)[0] }}"
+        image_tag: "{{ stable.resources[0].spec.template.spec.containers[0].image.rsplit(':', 1)[1] }}"
+
+    - name: Remove a previous Job of the same name
+      kubernetes.core.k8s:
+        context: "{{ kube_context }}"
+        state: absent
+        kind: Job
+        name: "{{ remediate_job_name }}"
+        namespace: "{{ k8s_namespace }}"
+        delete_options: { propagationPolicy: Foreground }
+        wait: true
+
+    - name: Run remediate ({{ 'apply' if remediate_apply | bool else 'dry run' }}) for {{ bad_version }}
+      kubernetes.core.k8s:
+        context: "{{ kube_context }}"
+        state: present
+        template: "k8s/remediate-job.yaml.j2"
+        wait: true
+        wait_condition: { type: Complete, status: "True" }
+        wait_timeout: 300
+
+    - name: Read the report
+      ansible.builtin.command: >-
+        kubectl --context {{ kube_context }} -n {{ k8s_namespace }} logs job/{{ remediate_job_name }} -c remediate
+      register: logs
+      changed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "{{ (logs.stdout_lines | select('search', 'remediation_') | last | from_json) | dict2items
+                 | rejectattr('key', 'in', ['ts', 'level', 'service', 'pod', 'app_version']) | items2dict }}"

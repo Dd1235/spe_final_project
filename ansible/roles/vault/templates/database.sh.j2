@@ -6,15 +6,15 @@ vault secrets list | grep -q '^database/' || vault secrets enable database
 vault write database/config/tally \
   plugin_name=postgresql-database-plugin \
   connection_url='postgresql://{% raw %}{{username}}:{{password}}{% endraw %}@postgres.{{ k8s_namespace }}.svc.cluster.local:5432/tally?sslmode=disable' \
-  allowed_roles='payments-api,outbox-relay,balance-projector,reconciler' \
+  allowed_roles='payments-api,outbox-relay,balance-projector,reconciler,remediate' \
   username=postgres password='{{ postgres_admin_password }}' >/dev/null
 
 # Each service gets short-lived logins that belong to one least-privilege group role
 # (created by migrations/0002_roles.sql).
-for pair in payments-api:tally_api outbox-relay:tally_relay balance-projector:tally_projector reconciler:tally_reconciler; do
+for pair in payments-api:tally_api outbox-relay:tally_relay balance-projector:tally_projector reconciler:tally_reconciler remediate:tally_remediator; do
   svc=${pair%%:*}; grp=${pair#*:}
   vault write "database/roles/$svc" db_name=tally \
     creation_statements="CREATE ROLE \"{% raw %}{{name}}{% endraw %}\" WITH LOGIN PASSWORD '{% raw %}{{password}}{% endraw %}' VALID UNTIL '{% raw %}{{expiration}}{% endraw %}' IN ROLE $grp;" \
     default_ttl={{ vault_db_ttl }} max_ttl={{ vault_db_max_ttl }} >/dev/null
 done
-echo "database secrets engine configured for 4 roles (ttl {{ vault_db_ttl }})"
+echo "database secrets engine configured for 5 roles (ttl {{ vault_db_ttl }})"

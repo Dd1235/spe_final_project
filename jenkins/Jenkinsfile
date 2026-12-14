@@ -173,6 +173,12 @@ pipeline {
                     reason=$(tail -1 canary-verdict.txt | python3 -c 'import json,sys; print("; ".join(json.load(sys.stdin)["reasons"]))')
                     scripts/post_event.sh rollback "$SHA" "reason=$reason"
                 '''
+                // Blast radius: what did the canary write, and what would repairing it take? A dry
+                // run only; applying needs a person (ansible/remediate.yml, see docs/DEMO.md).
+                dir('ansible') {
+                    sh 'ansible-playbook remediate.yml -e bad_version=$SHA | tee ../remediation-plan.txt'
+                }
+                archiveArtifacts artifacts: 'remediation-plan.txt', allowEmptyArchive: true
                 error("Canary ${env.SHA} failed the invariant gate and was rolled back")
             }
         }

@@ -5,7 +5,7 @@ metadata:
   labels:
     app.kubernetes.io/part-of: tally
 ---
-{% for sa in ['payments-api', 'outbox-relay', 'balance-projector', 'reconciler', 'postgres', 'migrate', 'loadgen'] %}
+{% for sa in ['payments-api', 'outbox-relay', 'balance-projector', 'reconciler', 'remediate', 'postgres', 'migrate', 'loadgen'] %}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

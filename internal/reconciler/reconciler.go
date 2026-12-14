@@ -113,13 +113,14 @@ func (r *Reconciler) Check(ctx context.Context, withI6 bool) ([]Result, error) {
 	}
 	out = append(out, Result{Invariant: "I1", AppVersion: Global, Violations: boolInt(sum != 0), Checked: n})
 
-	// I2: a succeeded payment has exactly one journal entry; a declined one has none.
+	// I2: a succeeded payment has exactly one charge entry; a declined one has none. Corrections
+	// (compensating entries from cmd/remediate) are separate entries and not counted here.
 	if err := query("I2", `
 		SELECT p.app_version,
 		       count(*) FILTER (WHERE (p.status = 'succeeded' AND e.n <> 1) OR (p.status = 'declined' AND e.n <> 0)),
 		       count(*)
 		FROM payments p
-		CROSS JOIN LATERAL (SELECT count(*) AS n FROM journal_entries WHERE payment_id = p.id) e
+		CROSS JOIN LATERAL (SELECT count(*) AS n FROM journal_entries WHERE payment_id = p.id AND kind = 'charge') e
 		WHERE p.created_at > now() - make_interval(secs => $1)
 		GROUP BY p.app_version`); err != nil {
 		return nil, err
@@ -132,11 +133,13 @@ func (r *Reconciler) Check(ctx context.Context, withI6 bool) ([]Result, error) {
 	}
 	add("I3", i3)
 
-	// I4: no two succeeded payments for the same merchant, client key and request body.
+	// I4: no two succeeded payments for the same merchant, client key and request body (a
+	// duplicate already reversed by a correction no longer counts).
 	if err := query("I4", `
 		WITH recent AS (
 			SELECT merchant_id, client_key, request_hash, app_version FROM payments
-			WHERE status = 'succeeded' AND created_at > now() - make_interval(secs => $1)),
+			WHERE status = 'succeeded' AND created_at > now() - make_interval(secs => $1)
+			  AND NOT EXISTS (SELECT 1 FROM corrections c WHERE c.payment_id = payments.id AND c.kind = 'duplicate_reversal')),
 		dups AS (
 			SELECT merchant_id, client_key, request_hash FROM recent
 			GROUP BY 1, 2, 3 HAVING count(*) > 1)
@@ -175,8 +178,10 @@ func (r *Reconciler) Check(ctx context.Context, withI6 bool) ([]Result, error) {
 				SELECT substr(po.account_id, 10) AS merchant_id, SUM(po.amount_minor) AS total
 				FROM postings po
 				JOIN journal_entries je ON je.id = po.entry_id
-				JOIN processed_events pe ON pe.payment_id = je.payment_id
 				WHERE po.account_id LIKE 'merchant:%'
+				  AND CASE WHEN je.event_id IS NULL  -- a charge: projected once its payment's event is
+				           THEN EXISTS (SELECT 1 FROM processed_events pe WHERE pe.payment_id = je.payment_id)
+				           ELSE EXISTS (SELECT 1 FROM processed_events pe WHERE pe.event_id = je.event_id) END
 				GROUP BY 1)
 			SELECT count(*) FILTER (WHERE COALESCE(l.total, 0) <> COALESCE(b.balance_minor, 0)), count(*)
 			FROM ledger l FULL OUTER JOIN merchant_balances b ON b.merchant_id = l.merchant_id`).Scan(&bad, &merchants); err != nil {
@@ -190,8 +195,14 @@ func (r *Reconciler) Check(ctx context.Context, withI6 bool) ([]Result, error) {
 }
 
 func (r *Reconciler) checkFees(ctx context.Context, tx pgx.Tx, secs float64) ([]Result, error) {
-	rows, err := tx.Query(ctx, `SELECT app_version, amount_minor, fee_minor, count(*) FROM payments
-		WHERE status = 'succeeded' AND created_at > now() - make_interval(secs => $1)
+	// The fee charged is the stored fee plus any fee adjustment; reversed duplicates are skipped
+	// (their whole charge, fee included, was undone).
+	rows, err := tx.Query(ctx, `SELECT p.app_version, p.amount_minor,
+			p.fee_minor + COALESCE((SELECT sum(fee_delta_minor) FROM corrections c WHERE c.payment_id = p.id), 0),
+			count(*)
+		FROM payments p
+		WHERE p.status = 'succeeded' AND p.created_at > now() - make_interval(secs => $1)
+		  AND NOT EXISTS (SELECT 1 FROM corrections c WHERE c.payment_id = p.id AND c.kind = 'duplicate_reversal')
 		GROUP BY 1, 2, 3`, secs)
 	if err != nil {
 		return nil, err

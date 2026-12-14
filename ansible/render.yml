@@ -10,4 +10,4 @@
         dest: "/tmp/tally-rendered/{{ item | replace('.j2', '') }}"
         mode: "0644"
       loop: [namespace.yaml.j2, postgres.yaml.j2, kafka.yaml.j2, migrate-job.yaml.j2, payments-api-service.yaml.j2,
-             payments-api.yaml.j2, workers.yaml.j2, loadgen-job.yaml.j2, filebeat.yaml.j2]
+             payments-api.yaml.j2, workers.yaml.j2, loadgen-job.yaml.j2, filebeat.yaml.j2, remediate-job.yaml.j2]

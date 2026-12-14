@@ -13,6 +13,8 @@ import (
 const (
 	TypeSucceeded = "payment.succeeded"
 	TypeDeclined  = "payment.declined"
+	// TypeCorrected carries a compensating entry; MerchantAmountMinor is the change to the balance.
+	TypeCorrected = "payment.corrected"
 )
 
 // PaymentEvent is the payload stored in the outbox and published to payments.events.
