@@ -21,7 +21,9 @@ import (
 // Options configure a run.
 type Options struct {
 	Target      string
-	Rate        float64       // new charges per second
+	Rate        float64 // new charges per second
+	RampTo      float64 // if > Rate, the rate rises linearly to this over RampFor
+	RampFor     time.Duration
 	Duration    time.Duration // 0 = until ctx ends
 	RetryFrac   float64       // share of accepted charges submitted again with the same key
 	Merchants   int
@@ -135,9 +137,9 @@ func (r *Runner) Run(ctx context.Context) Summary {
 	go r.reportLoop(runCtx)
 	go r.rebalanceLoop(runCtx)
 
-	gap := time.Duration(float64(time.Second) / r.Opt.Rate)
 	next := time.Now()
 	for i := 0; ; i++ {
+		gap := time.Duration(float64(time.Second) / r.currentRate(time.Since(start)))
 		if d := time.Until(next); d > 0 {
 			select {
 			case <-runCtx.Done():
@@ -175,6 +177,15 @@ func (r *Runner) Run(ctx context.Context) Summary {
 	r.flushAudit(context.Background(), true)
 
 	return r.summary(elapsed)
+}
+
+// currentRate is Rate, or a linear ramp from Rate to RampTo over RampFor.
+func (r *Runner) currentRate(elapsed time.Duration) float64 {
+	if r.Opt.RampTo <= r.Opt.Rate || r.Opt.RampFor <= 0 {
+		return r.Opt.Rate
+	}
+	f := min(1, elapsed.Seconds()/r.Opt.RampFor.Seconds())
+	return r.Opt.Rate + (r.Opt.RampTo-r.Opt.Rate)*f
 }
 
 func (r *Runner) oneCharge(ctx context.Context, i int) {

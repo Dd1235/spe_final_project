@@ -54,7 +54,7 @@ func TestInvariantsCleanThenEachTamperIsCaught(t *testing.T) {
 			t.Fatalf("%s for good version: %+v (present=%v)", inv, x, ok)
 		}
 	}
-	for _, inv := range []string{"I1", "I5", "I6"} {
+	for _, inv := range []string{"I1", "I5", "I6", "I7"} {
 		if x := res[key{inv, reconciler.Global}]; x.Violations != 0 {
 			t.Fatalf("%s global: %+v", inv, x)
 		}
@@ -98,6 +98,12 @@ func TestInvariantsCleanThenEachTamperIsCaught(t *testing.T) {
 	exec(`UPDATE outbox SET created_at = now() - interval '2 minutes' WHERE id = (SELECT min(id) FROM outbox)`)
 	if x := check(t, r)[key{"I5", reconciler.Global}]; x.Violations != 1 {
 		t.Fatalf("I5 not caught: %+v", x)
+	}
+
+	// I7: a payment three minutes old that never reached the projector.
+	exec(`UPDATE payments SET created_at = now() - interval '3 minutes' WHERE id = $1`, ids[1])
+	if x := check(t, r)[key{"I7", reconciler.Global}]; x.Violations != 1 {
+		t.Fatalf("I7 not caught: %+v", x)
 	}
 
 	// I6: a projected balance that does not match the ledger.

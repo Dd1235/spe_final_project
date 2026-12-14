@@ -25,6 +25,8 @@ func main() {
 	var out string
 	flag.StringVar(&o.Target, "target", envOr("LOADGEN_TARGET", "http://localhost:8080"), "payments-api base URL")
 	flag.Float64Var(&o.Rate, "rate", 50, "new charges per second")
+	flag.Float64Var(&o.RampTo, "ramp-to", 0, "ramp the rate linearly up to this value (0 = constant rate)")
+	flag.DurationVar(&o.RampFor, "ramp-for", 0, "how long the ramp takes")
 	flag.DurationVar(&o.Duration, "duration", time.Minute, "run length (0 = until SIGTERM)")
 	flag.Float64Var(&o.RetryFrac, "retry-frac", 0.10, "share of accepted charges re-submitted with the same idempotency key")
 	flag.IntVar(&o.Merchants, "merchants", 25, "number of merchants")

@@ -43,13 +43,13 @@ spec:
               valueFrom: { fieldRef: { fieldPath: metadata.name } }
 {% include 'k8s/_dbenv.j2' %}
             - { name: SHUTDOWN_GRACE, value: "20s" }
-{% if ablate_graceful_shutdown | default(false) %}
+{% if ablate_graceful_shutdown | default(false) | bool %}
             - { name: ABLATE_GRACEFUL_SHUTDOWN, value: "true" }
 {% endif %}
-{% if ablate_idempotency | default(false) %}
+{% if ablate_idempotency | default(false) | bool %}
             - { name: ABLATE_IDEMPOTENCY, value: "true" }
 {% endif %}
-{% if ablate_outbox | default(false) %}
+{% if ablate_outbox | default(false) | bool %}
             - { name: ABLATE_OUTBOX, value: "true" }
 {% endif %}
           startupProbe:
@@ -64,7 +64,7 @@ spec:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 10
             failureThreshold: 3
-{% if not (ablate_graceful_shutdown | default(false)) %}
+{% if not (ablate_graceful_shutdown | default(false) | bool) %}
           lifecycle:
             # Keep serving while kube-proxy and endpoints drop this pod, then SIGTERM drains.
             preStop: { sleep: { seconds: 5 } }

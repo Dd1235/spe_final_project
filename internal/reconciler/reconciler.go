@@ -154,6 +154,18 @@ func (r *Reconciler) Check(ctx context.Context, withI6 bool) ([]Result, error) {
 	}
 	out = append(out, Result{Invariant: "I5", AppVersion: Global, Violations: stuck, Checked: pending})
 
+	// I7: end to end, every payment older than two minutes (inside the window) has reached the
+	// projector. This catches events lost anywhere between the API and merchant_balances.
+	var unprojected, settled int64
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM processed_events pe WHERE pe.payment_id = p.id)), count(*)
+		FROM payments p
+		WHERE p.created_at > now() - make_interval(secs => $1) AND p.created_at < now() - interval '2 minutes'`,
+		secs).Scan(&unprojected, &settled); err != nil {
+		return nil, err
+	}
+	out = append(out, Result{Invariant: "I7", AppVersion: Global, Violations: unprojected, Checked: settled})
+
 	// I6: each merchant's projected balance equals the sum of its postings for the events the
 	// projector has processed (processed_events and the balance change commit together).
 	if withI6 {

@@ -28,7 +28,10 @@ spec:
             - "-duration={{ loadgen_duration | default('10m') }}"
             - "-retry-frac={{ loadgen_retry_frac | default(0.10) }}"
             - "-label={{ loadgen_label | default('k8s') }}"
+            - "-ramp-to={{ loadgen_ramp_to | default(0) }}"
+            - "-ramp-for={{ loadgen_ramp_for | default('0s') }}"
+            - "-max-inflight={{ loadgen_max_inflight | default(1024) }}"
           resources:
             requests: { cpu: 100m, memory: 64Mi }
-            limits: { cpu: "1", memory: 256Mi }
+            limits: { cpu: "1500m", memory: 512Mi }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }

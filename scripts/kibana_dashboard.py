@@ -106,7 +106,7 @@ objects = [
     line("tally-payments-rate", "Payments per interval by app_version", PAY,
          [metric("count"), date_hist(), terms("app_version")], "payments"),
     line("tally-latency", "Payment latency p50 / p99 (ms) by app_version", PAY,
-         [metric("percentiles", "latency_ms", percents=[50, 99]), date_hist(), terms("app_version")], "ms"),
+         [metric("percentiles", "latency_ms", percents=[50, 99]), date_hist(), terms("app_version", order_by="_key")], "ms"),
     line("tally-status", "HTTP status codes (payments)", PAY,
          [metric("count"), date_hist(), terms("status", order_by="_key")], "requests", chart="histogram"),
     line("tally-invariants", "Invariant violations by invariant (should stay at 0)", 'msg:"invariant_check"',

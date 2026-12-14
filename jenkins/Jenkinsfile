@@ -1,0 +1,232 @@
+// Tally CI/CD: a push to GitHub triggers this pipeline through the webhook. The release is
+// deployed as a canary and promoted only if the ledger invariants stay clean in Elasticsearch.
+//
+//   Checkout -> Static checks & security scans -> Unit/property tests -> Integration tests
+//   -> Build image -> Trivy -> Push -> Deploy canary -> Canary analysis -> Promote | Roll back
+//
+// One-time setup (credentials, tools, webhook) is in docs/JENKINS.md.
+
+pipeline {
+    agent any
+
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()            // one release in flight at a time
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+        timeout(time: 45, unit: 'MINUTES')
+    }
+
+    triggers {
+        githubPush()                         // "GitHub hook trigger for GITScm polling"
+    }
+
+    parameters {
+        booleanParam(name: 'SKIP_CANARY', defaultValue: false, description: 'Deploy straight to stable (first install or emergency fix)')
+        string(name: 'CANARY_WINDOW', defaultValue: '180', description: 'Canary analysis window in seconds')
+    }
+
+    environment {
+        PATH            = "/opt/homebrew/bin:/usr/local/bin:${env.HOME}/go/bin:${env.PATH}"
+        IMAGE_REPO      = 'deepya123/tally'
+        KUBE_CONTEXT    = 'tally'
+        ES_URL          = 'http://localhost:9200'
+        LOGSTASH_HTTP   = 'http://localhost:8095'
+        ANSIBLE_FORCE_COLOR = 'true'
+        GOFLAGS         = '-mod=readonly'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                script {
+                    def scm = checkout scm
+                    env.SHA = scm.GIT_COMMIT.take(7)
+                    env.IMAGE = "${env.IMAGE_REPO}:${env.SHA}"
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} ${env.SHA}"
+                }
+                sh 'git log -1 --pretty=format:"%h %an: %s%n"'
+            }
+        }
+
+        stage('Static checks & security scans') {
+            parallel {
+                stage('gofmt / go vet') {
+                    steps {
+                        sh '''
+                            unformatted=$(gofmt -l .)
+                            if [ -n "$unformatted" ]; then echo "gofmt needed on:"; echo "$unformatted"; exit 1; fi
+                            go vet ./...
+                        '''
+                    }
+                }
+                stage('gosec') {
+                    steps { sh 'gosec -quiet -fmt junit-xml -out gosec.xml -stdout -verbose=text ./...' }
+                }
+                stage('govulncheck') {
+                    steps { sh 'govulncheck ./...' }
+                }
+                stage('gitleaks') {
+                    steps { sh 'gitleaks git . --no-banner --redact --report-path gitleaks.json' }
+                }
+            }
+        }
+
+        stage('Unit & property tests') {
+            steps {
+                sh '''
+                    mkdir -p reports
+                    go test -race -count=1 -v ./... 2>&1 | tee reports/unit.txt
+                    go run github.com/jstemmer/go-junit-report/v2@v2.1.0 -in reports/unit.txt -out reports/unit.xml -set-exit-code
+                '''
+            }
+        }
+
+        stage('Integration tests') {
+            steps {
+                // A throwaway PostgreSQL; the tests create and drop their own databases in it.
+                sh '''
+                    docker rm -f "tally-ci-pg-$BUILD_NUMBER" >/dev/null 2>&1 || true
+                    docker run -d --name "tally-ci-pg-$BUILD_NUMBER" -e POSTGRES_PASSWORD=ci -p 127.0.0.1::5432 postgres:16-alpine >/dev/null
+                    port=$(docker port "tally-ci-pg-$BUILD_NUMBER" 5432/tcp | head -1 | awk -F: '{print $NF}')
+                    for i in $(seq 1 30); do docker exec "tally-ci-pg-$BUILD_NUMBER" pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
+                    sleep 2
+                    export TALLY_TEST_DATABASE_URL="postgres://postgres:ci@127.0.0.1:$port/postgres?sslmode=disable"
+                    go test -race -count=1 -v ./internal/... 2>&1 | tee reports/integration.txt
+                    go run github.com/jstemmer/go-junit-report/v2@v2.1.0 -in reports/integration.txt -out reports/integration.xml -set-exit-code
+                '''
+            }
+            post {
+                always { sh 'docker rm -f "tally-ci-pg-$BUILD_NUMBER" >/dev/null 2>&1 || true' }
+            }
+        }
+
+        stage('Build image') {
+            steps {
+                sh 'docker build --pull=false --build-arg VERSION="$SHA" -t "$IMAGE" -t "$IMAGE_REPO:latest" .'
+            }
+        }
+
+        stage('Trivy image scan') {
+            steps {
+                sh 'trivy image --quiet --exit-code 1 --severity CRITICAL --ignore-unfixed --scanners vuln --format table "$IMAGE"'
+            }
+        }
+
+        stage('Push to Docker Hub') {
+            steps {
+                script {
+                    // Preferred: Docker Hub token read from Vault with Jenkins' AppRole.
+                    def fromVault = false
+                    try {
+                        withCredentials([string(credentialsId: 'vault-role-id', variable: 'VAULT_ROLE_ID'),
+                                         string(credentialsId: 'vault-secret-id', variable: 'VAULT_SECRET_ID')]) {
+                            sh 'scripts/vault_dockerhub_login.sh'
+                        }
+                        fromVault = true
+                    } catch (err) {
+                        echo "Vault login not available (${err.getMessage()}); using Jenkins credential dockerhub-creds"
+                    }
+                    if (!fromVault) {
+                        withCredentials([usernamePassword(credentialsId: 'dockerhub-creds',
+                                                          usernameVariable: 'DH_USER', passwordVariable: 'DH_TOKEN')]) {
+                            sh 'echo "$DH_TOKEN" | docker login -u "$DH_USER" --password-stdin'
+                        }
+                    }
+                }
+                sh 'docker push "$IMAGE" && docker push "$IMAGE_REPO:latest"'
+            }
+            post {
+                always { sh 'docker logout >/dev/null 2>&1 || true' }
+            }
+        }
+
+        stage('Deploy canary') {
+            when { expression { !params.SKIP_CANARY && hasStable() } }
+            steps {
+                script { env.CANARY_SINCE_MS = sh(script: 'python3 -c "import time; print(int(time.time()*1000))"', returnStdout: true).trim() }
+                ensureTraffic()
+                dir('ansible') {
+                    sh 'ansible-playbook deploy.yml -e image_repo="$IMAGE_REPO" -e image_tag="$SHA" -e track=canary'
+                }
+                sh 'scripts/post_event.sh canary_started "$SHA"'
+            }
+        }
+
+        stage('Canary analysis') {
+            when { expression { !params.SKIP_CANARY && env.CANARY_SINCE_MS } }
+            steps {
+                script {
+                    def rc = sh(returnStatus: true, script: '''
+                        scripts/canary_gate.py --es "$ES_URL" --version "$SHA" --since-ms "$CANARY_SINCE_MS" \
+                            --window "$CANARY_WINDOW" | tee canary-verdict.txt
+                    ''')
+                    env.CANARY_PASSED = (rc == 0) ? 'true' : 'false'
+                }
+            }
+        }
+
+        stage('Roll back') {
+            when { expression { env.CANARY_PASSED == 'false' } }
+            steps {
+                dir('ansible') { sh 'ansible-playbook deploy.yml -e track=abort' }
+                sh '''
+                    reason=$(tail -1 canary-verdict.txt | python3 -c 'import json,sys; print("; ".join(json.load(sys.stdin)["reasons"]))')
+                    scripts/post_event.sh rollback "$SHA" "reason=$reason"
+                '''
+                error("Canary ${env.SHA} failed the invariant gate and was rolled back")
+            }
+        }
+
+        stage('Promote') {
+            when { expression { env.CANARY_PASSED != 'false' } }
+            steps {
+                dir('ansible') {
+                    sh 'ansible-playbook deploy.yml -e image_repo="$IMAGE_REPO" -e image_tag="$SHA" -e track=stable'
+                }
+                sh 'scripts/post_event.sh promoted "$SHA"'
+                sh 'kubectl --context "$KUBE_CONTEXT" -n tally get deploy -L version'
+            }
+        }
+    }
+
+    post {
+        always {
+            junit allowEmptyResults: true, testResults: 'reports/*.xml'
+            archiveArtifacts allowEmptyArchive: true, artifacts: 'reports/*.txt, canary-verdict.txt, gosec.xml, gitleaks.json'
+        }
+        failure {
+            sh 'scripts/post_event.sh build_failed "${SHA:-unknown}" "stage=${STAGE_NAME:-unknown}" || true'
+            script { notifyByEmail('FAILURE') }
+        }
+        success {
+            script { notifyByEmail('SUCCESS') }
+        }
+        cleanup {
+            cleanWs()
+        }
+    }
+}
+
+// The canary needs a stable release to compare against; the very first deploy goes straight to stable.
+def hasStable() {
+    return sh(returnStatus: true, script: 'kubectl --context "$KUBE_CONTEXT" -n tally get deploy payments-api >/dev/null 2>&1') == 0
+}
+
+// The gate needs traffic: start the in-cluster load generator if it is not already running.
+def ensureTraffic() {
+    def active = sh(returnStdout: true,
+        script: 'kubectl --context "$KUBE_CONTEXT" -n tally get job loadgen -o jsonpath="{.status.active}" 2>/dev/null || true').trim()
+    if (active != '1') {
+        dir('ansible') {
+            sh 'ansible-playbook loadgen.yml -e image_repo="$IMAGE_REPO" -e image_tag="$SHA" -e loadgen_rate=50 -e loadgen_duration=15m'
+        }
+    }
+}
+
+// Recipient comes from the NOTIFY_EMAIL global property (Manage Jenkins -> System), never from Git.
+def notifyByEmail(String status) {
+    if (!env.NOTIFY_EMAIL) { return }
+    emailext(to: env.NOTIFY_EMAIL, subject: "${status}: ${env.JOB_NAME} #${env.BUILD_NUMBER} (${env.SHA ?: 'n/a'})",
+             mimeType: 'text/html', attachLog: status == 'FAILURE',
+             body: "<p>${status}: ${env.JOB_NAME} #${env.BUILD_NUMBER}, commit ${env.SHA ?: 'n/a'}</p><p><a href='${env.BUILD_URL}console'>Console</a></p>")
+}
