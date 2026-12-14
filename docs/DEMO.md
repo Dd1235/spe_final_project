@@ -49,6 +49,17 @@ git merge --no-ff origin/demo/fee-rounding-bug -m "Merge large-ticket pricing" &
 `demo/idempotency-bypass` works the same way and trips `I4` (duplicate charges that only happen when a client
 retry lands on a different pod).
 
+**Repair what it wrote (1 min).** The failed build archived `remediation-plan.txt`, a dry run: how many payments the
+bad SHA wrote, which fees were wrong, which charges were duplicates, and the money involved. Apply it after review:
+
+```bash
+cd ansible && ansible-playbook remediate.yml -e bad_version=<bad sha> -e remediate_apply=true \
+  -e remediate_reason="demo incident, approved by <name>"
+```
+
+Within one reconciler cycle Kibana shows the canary SHA's `I3`/`I4` violations back at 0. Running the same command again
+applies nothing (`skipped` equals the earlier `applied`).
+
 ## 4. Autoscaling (1 min)
 
 ```bash
@@ -73,4 +84,5 @@ the grants it needs (`migrations/0002_roles.sql`).
 
 ## 6. Results (1 min)
 
-Show the table in the README (`results/*.csv`).
+Show the tables in the README (`results/*.csv`), especially the seeded-bug benchmark: which layer catches which kind
+of bug, and that clean releases are not rolled back. To regenerate a table: `python3 scripts/results_table.py`.
