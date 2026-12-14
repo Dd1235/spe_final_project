@@ -97,6 +97,10 @@ type Service struct {
 	Pool    *pgxpool.Pool
 	Version string
 
+	// Instance namespaces idempotency keys per API instance, so concurrent requests on
+	// different pods never contend on the same unique-index entry.
+	Instance string
+
 	// Ablations for experiments; all false in normal operation.
 	AblateIdempotency bool
 	DirectPublisher   Publisher // non-nil => skip the outbox and publish after commit
@@ -120,7 +124,7 @@ func (s *Service) Charge(ctx context.Context, req ChargeRequest) (p Payment, rep
 		return Payment{}, false, err
 	}
 	hash := idempotency.RequestHash(req.CustomerID, req.MerchantID, req.Currency, req.AmountMinor)
-	key := idempotency.ScopedKey(req.MerchantID, req.ClientKey)
+	key := idempotency.ScopedKey(s.Instance+"/"+req.MerchantID, req.ClientKey)
 	if s.AblateIdempotency {
 		key = uuid.NewString()
 	}
