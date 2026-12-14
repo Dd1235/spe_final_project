@@ -125,6 +125,13 @@ objects = [
            terms("app_version", i="3", schema="bucket", size=20), terms("build", i="4", schema="bucket", size=20)]),
     line("tally-loadgen", "Load generator: lost / duplicated payments (cumulative)", 'msg:"loadgen_stats"',
          [metric("max", "lost_total"), metric("max", "duplicated_total", i="4"), date_hist()], "payments"),
+    table("tally-remediation", "Remediation: blast radius (dry runs) and repairs applied, by bad release",
+          'msg:"remediation_plan" or msg:"remediation_applied"',
+          [metric("max", "payments_by_version", customLabel="payments by release"),
+           metric("max", "fee_adjustments", i="5", customLabel="fee adjustments"),
+           metric("max", "duplicate_reversals", i="6", customLabel="duplicates reversed"),
+           metric("max", "applied", i="7", customLabel="applied"),
+           terms("bad_version", i="2", schema="bucket", size=20), terms("msg", i="3", schema="bucket", size=2, order_by="_key")]),
 ]
 
 layout = [  # (id, x, y, w, h)
@@ -133,6 +140,7 @@ layout = [  # (id, x, y, w, h)
     ("tally-invariants", 0, 19, 24, 12), ("tally-invariants-by-version", 24, 19, 24, 12),
     ("tally-status", 0, 31, 16, 11), ("tally-replays", 16, 31, 16, 11), ("tally-pods", 32, 31, 16, 11),
     ("tally-deploys", 0, 42, 24, 12), ("tally-outbox", 24, 42, 12, 12), ("tally-loadgen", 36, 42, 12, 12),
+    ("tally-remediation", 0, 54, 48, 10),
 ]
 panels, refs = [], []
 for n, (vid, x, y, w, h) in enumerate(layout, 1):

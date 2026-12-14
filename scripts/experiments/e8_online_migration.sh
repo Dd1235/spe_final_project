@@ -24,7 +24,7 @@ s = json.load(sys.stdin)["status"]
 f = lambda x: d.datetime.fromisoformat(x.replace("Z", "+00:00"))
 print(round((f(s["completionTime"]) - f(s["startTime"])).total_seconds(), 1))')
 line=$(k logs "$job" -c migrate 2>/dev/null | grep 'migrations complete' | tail -1)
-applied=$(python3 -c 'import json,sys; print(";".join(json.loads(sys.argv[1])["applied"] or []))' "$line")
+applied=$(python3 -c 'import json,sys; print(";".join(json.loads(sys.argv[1])["migrations"] or []))' "$line")
 sql_ms=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["duration_ms"])' "$line")
 s=$(wait_loadgen e8)
 csv_row "$OUT" "date,from_tag,to_tag,payments_rows,journal_entries_rows,rate,migration_sql_ms,migration_job_s,deploy_s,applied,$SUMMARY_HEADER" \

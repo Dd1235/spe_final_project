@@ -20,6 +20,6 @@ func main() {
 	if err != nil {
 		env.Fatal("migrate", err)
 	}
-	env.Log.Info("migrations complete", "applied", applied, "count", len(applied),
+	env.Log.Info("migrations complete", "migrations", applied, "count", len(applied),
 		"duration_ms", time.Since(start).Milliseconds())
 }
