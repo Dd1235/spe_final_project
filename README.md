@@ -279,6 +279,9 @@ Dockerfile, docker-compose.yml
 
 ## Design notes and deviations from the spec
 
+Every design choice, what it was chosen over, why, and what it costs, plus what happens when each component dies
+mid-flight: [docs/DECISIONS.md](docs/DECISIONS.md).
+
 - **One image instead of one per service.** Every Deployment runs the same image with a different command. Faster
   builds and scans, and per-SHA attribution is exact.
 - **`FROM scratch` instead of distroless.** Same contents (static binaries, CA bundle, a passwd entry); it also avoids
