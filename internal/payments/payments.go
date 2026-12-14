@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"time"
 
@@ -112,6 +113,20 @@ func decide(r ChargeRequest) (status, reason string) {
 	return StatusSucceeded, ""
 }
 
+// largeTicketMinor: charges from Rs 1,000 up use the large-ticket pricing rate.
+const largeTicketMinor = 100_000
+
+// largeTicketRate is kept as a config-style value so pricing can tune it without a code change.
+var largeTicketRate float32 = 0.029
+
+// chargeFee applies large-ticket pricing above the threshold and the standard schedule below.
+func chargeFee(amount int64) int64 {
+	if amount >= largeTicketMinor {
+		return int64(math.Round(float64(amount)*float64(largeTicketRate))) + fees.FixedMinor
+	}
+	return fees.Compute(amount)
+}
+
 // Charge creates a payment, or returns the stored one if this idempotency key was seen before
 // with the same request (replayed = true). Payment, journal entry, postings and outbox row are
 // written in one transaction, so a crash at any point leaves either all of them or none.
@@ -128,7 +143,7 @@ func (s *Service) Charge(ctx context.Context, req ChargeRequest) (p Payment, rep
 	status, reason := decide(req)
 	var fee int64
 	if status == StatusSucceeded {
-		fee = fees.Compute(req.AmountMinor)
+		fee = chargeFee(req.AmountMinor)
 	}
 	p = Payment{
 		ID: uuid.New(), CustomerID: req.CustomerID, MerchantID: req.MerchantID, Currency: req.Currency,
