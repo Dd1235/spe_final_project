@@ -2,6 +2,8 @@
 // Compute, so a change here is a change to what "correct" means everywhere.
 package fees
 
+import "github.com/Dd1235/spe_final_project/internal/faults"
+
 const (
 	// RateBasisPoints is 2.9% expressed in hundredths of a percent.
 	RateBasisPoints = 290
@@ -17,6 +19,9 @@ const (
 // Compute returns the fee for a charge of amount paise: 2.9% rounded half-up, plus 30 paise.
 // Integer arithmetic only; money never touches a float.
 func Compute(amount int64) int64 {
+	if faults.On("fee_truncate") {
+		return amount*RateBasisPoints/10000 + FixedMinor
+	}
 	return (amount*RateBasisPoints+5000)/10000 + FixedMinor
 }
 

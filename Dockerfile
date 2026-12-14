@@ -14,8 +14,10 @@ COPY . .
 ARG TARGETOS=linux
 ARG TARGETARCH
 ARG VERSION=dev
+# Build tags; only the seeded-bug benchmark sets this (e.g. TAGS=fault_fee_float32).
+ARG TAGS=""
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
+    GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags "${TAGS}" \
       -ldflags "-s -w -X github.com/Dd1235/spe_final_project/internal/buildinfo.Version=${VERSION}" \
       -o /out/ ./cmd/... \
  && mkdir -p /rootfs/etc /rootfs/tmp \

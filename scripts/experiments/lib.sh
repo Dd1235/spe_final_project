@@ -42,6 +42,34 @@ for line in sys.stdin:
         print(json.dumps(json.loads(line)["summary"]))'
 }
 
+# node_tag <tag> <new-tag>: give an image already loaded into minikube a second tag. Each canary
+# run gets its own tag, hence its own app_version, so one run never sees the last run's evidence.
+node_tag() {
+  minikube -p "$CTX" ssh -- sudo ctr -n k8s.io images tag --force \
+    "docker.io/library/$IMAGE_REPO:$1" "docker.io/library/$IMAGE_REPO:$2" >/dev/null
+}
+
+# canary_run <image-tag> -> prints "verdict,detect_s,rollback_s,canary_requests,canary_payments,violations,\"reasons\""
+# Deploys the tag as a canary next to stable, runs the gate, then always rolls the canary back
+# (a benchmark must not promote) and counts the payments the canary wrote.
+canary_run() {
+  local tag=$1 since t_ready t_verdict t_rolled verdict bad
+  since=$(python3 -c 'import time; print(int(time.time()*1000))')
+  (cd "$ROOT/ansible" && ansible-playbook deploy.yml -e image_repo="$IMAGE_REPO" -e image_tag="$tag" -e track=canary >/dev/null)
+  t_ready=$(python3 -c 'import time; print(time.time())')
+  verdict=$("$ROOT/scripts/canary_gate.py" --version "$tag" --since-ms "$since" --window "${GATE_WINDOW:-180}" --poll 5 | tail -1) || true
+  t_verdict=$(python3 -c 'import time; print(time.time())')
+  (cd "$ROOT/ansible" && ansible-playbook deploy.yml -e track=abort >/dev/null)
+  t_rolled=$(python3 -c 'import time; print(time.time())')
+  bad=$(psql_q "select count(*) from payments where app_version = '$tag'")
+  python3 - "$verdict" "$t_ready" "$t_verdict" "$t_rolled" "$bad" <<'PY'
+import json, sys
+v = json.loads(sys.argv[1]); r, d, b = map(float, sys.argv[2:5])
+viol = sum(x["violations"] for x in v["invariants"].values())
+print(f'{v["verdict"]},{d - r:.1f},{b - d:.1f},{v["canary"].get("requests", 0)},{sys.argv[5]},{viol},"{"; ".join(v["reasons"])}"')
+PY
+}
+
 # csv_row <file> <header> <values> (writes the header once)
 csv_row() {
   [[ -s "$1" ]] || echo "$2" > "$1"

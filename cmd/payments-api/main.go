@@ -21,7 +21,7 @@ func main() {
 	pool := env.OpenDB(20)
 	defer pool.Close()
 
-	svc := &payments.Service{Pool: pool, Version: env.Version, AblateIdempotency: cfg.AblateIdempotency}
+	svc := &payments.Service{Pool: pool, Version: env.Version, Instance: cfg.PodName, AblateIdempotency: cfg.AblateIdempotency}
 	if cfg.AblateOutbox {
 		cl, err := events.NewClient(cfg.KafkaBrokers)
 		if err != nil {

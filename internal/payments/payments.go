@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dd1235/spe_final_project/internal/events"
+	"github.com/Dd1235/spe_final_project/internal/faults"
 	"github.com/Dd1235/spe_final_project/internal/fees"
 	"github.com/Dd1235/spe_final_project/internal/idempotency"
 	"github.com/Dd1235/spe_final_project/internal/ledger"
@@ -94,8 +95,9 @@ type Publisher interface {
 
 // Service runs charges against PostgreSQL.
 type Service struct {
-	Pool    *pgxpool.Pool
-	Version string
+	Pool     *pgxpool.Pool
+	Version  string
+	Instance string // pod name; only the seeded idem_per_instance fault uses it
 
 	// Ablations for experiments; all false in normal operation.
 	AblateIdempotency bool
@@ -121,6 +123,9 @@ func (s *Service) Charge(ctx context.Context, req ChargeRequest) (p Payment, rep
 	}
 	hash := idempotency.RequestHash(req.CustomerID, req.MerchantID, req.Currency, req.AmountMinor)
 	key := idempotency.ScopedKey(req.MerchantID, req.ClientKey)
+	if faults.On("idem_per_instance") {
+		key = idempotency.ScopedKey(s.Instance+"/"+req.MerchantID, req.ClientKey)
+	}
 	if s.AblateIdempotency {
 		key = uuid.NewString()
 	}
@@ -129,6 +134,9 @@ func (s *Service) Charge(ctx context.Context, req ChargeRequest) (p Payment, rep
 	var fee int64
 	if status == StatusSucceeded {
 		fee = fees.Compute(req.AmountMinor)
+		if faults.On("fee_float32") {
+			fee = largeTicketFee(req.AmountMinor)
+		}
 	}
 	p = Payment{
 		ID: uuid.New(), CustomerID: req.CustomerID, MerchantID: req.MerchantID, Currency: req.Currency,
@@ -157,8 +165,16 @@ func (s *Service) Charge(ctx context.Context, req ChargeRequest) (p Payment, rep
 		if err != nil {
 			return Payment{}, false, err
 		}
-		if !bytes.Equal(storedHash, hash) {
+		if !bytes.Equal(storedHash, hash) && !faults.On("key_reuse_unchecked") {
 			return Payment{}, false, ErrKeyReuse
+		}
+		if faults.On("replay_reposts_entry") && stored.Status == StatusSucceeded {
+			if err := postEntry(ctx, tx, stored); err != nil {
+				return Payment{}, false, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return Payment{}, false, err
+			}
 		}
 		return stored, true, nil
 	}
@@ -172,17 +188,34 @@ func (s *Service) Charge(ctx context.Context, req ChargeRequest) (p Payment, rep
 		AppVersion: p.AppVersion, CreatedAt: p.CreatedAt,
 	}
 
+	if faults.On("aml_missing_table") && status == StatusSucceeded && p.AmountMinor > amlThresholdMinor {
+		if err := amlScreen(ctx, tx, p.CustomerID); err != nil {
+			return Payment{}, false, err
+		}
+	}
+	if faults.On("n_plus_one") {
+		if err := velocityCheck(ctx, tx, p.MerchantID); err != nil {
+			return Payment{}, false, err
+		}
+	}
+
 	b := &pgx.Batch{}
-	if status == StatusSucceeded {
+	if status == StatusSucceeded || faults.On("decline_posts_ledger") {
 		entryID := uuid.New()
 		ps := ledger.ChargePostings(p.CustomerID, p.MerchantID, p.AmountMinor, p.FeeMinor)
+		if faults.On("sign_flip") {
+			ps[1].Amount = -ps[1].Amount
+		}
 		b.Queue(`INSERT INTO journal_entries (id, payment_id) VALUES ($1, $2)`, entryID, p.ID)
 		b.Queue(`INSERT INTO postings (entry_id, account_id, amount_minor) VALUES ($1, $2, $3), ($1, $4, $5), ($1, $6, $7)`,
 			entryID, ps[0].Account, ps[0].Amount, ps[1].Account, ps[1].Amount, ps[2].Account, ps[2].Amount)
-		evt.Type = events.TypeSucceeded
-		evt.MerchantAmountMinor = ps[1].Amount
+		if status == StatusSucceeded {
+			evt.Type = events.TypeSucceeded
+			evt.MerchantAmountMinor = ps[1].Amount
+		}
 	}
-	if s.DirectPublisher == nil {
+	outboxAfterCommit := faults.On("outbox_after_commit")
+	if s.DirectPublisher == nil && !outboxAfterCommit {
 		payload, err := json.Marshal(evt)
 		if err != nil {
 			return Payment{}, false, err
@@ -197,6 +230,17 @@ func (s *Service) Charge(ctx context.Context, req ChargeRequest) (p Payment, rep
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Payment{}, false, err
+	}
+
+	if outboxAfterCommit {
+		payload, err := json.Marshal(evt)
+		if err != nil {
+			return p, false, err
+		}
+		if _, err := s.Pool.Exec(ctx, `INSERT INTO outbox (event_id, payment_id, merchant_id, payload) VALUES ($1, $2, $3, $4)`,
+			evt.EventID, p.ID, p.MerchantID, payload); err != nil {
+			return p, false, fmt.Errorf("payment %s committed but outbox write failed: %w", p.ID, err)
+		}
 	}
 
 	if s.DirectPublisher != nil {

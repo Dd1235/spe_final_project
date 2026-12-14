@@ -5,10 +5,14 @@ Reads Elasticsearch for the canary's version (app_version = image tag) and decid
 promote it. The canary FAILS if, after the analysis window:
   * the reconciler reported any invariant violation (I1-I4) for rows written by the canary,
   * the canary served fewer than --min-requests (no traffic means no evidence), or
-  * the canary's 5xx rate exceeds the stable pods' rate by more than --max-5xx-delta.
-Health checks play no part: the demo bugs keep every probe green.
+  * the canary's 5xx rate exceeds the stable pods' rate by more than --max-5xx-delta, or
+  * the canary's p99 latency exceeds max(--max-p99-ratio x stable p99, stable p99 + --min-p99-delta-ms).
+The 5xx and latency checks compare the canary with the stable pods over the same window and the
+same traffic (the baseline idea from Netflix's Kayenta), so a slow node or a busy database moves
+both sides at once. Health checks play no part: the seeded bugs keep every probe green.
 
-It checks every --poll seconds and fails fast on the first violation.
+It checks every --poll seconds and fails fast: on the first invariant violation at once, and on
+5xx or latency once the canary has served --fast-requests payment requests.
 Exit code 0 = promote, 1 = roll back. Prints one JSON verdict line at the end.
 """
 import argparse
@@ -68,6 +72,16 @@ def http_stats(a, since_ms):
     return side("canary"), side("stable")
 
 
+def versus_stable(a, canary, stable):
+    out = []
+    if canary["rate_5xx"] > stable["rate_5xx"] + a.max_5xx_delta:
+        out.append(f"5xx rate {canary['rate_5xx']:.2%} vs stable {stable['rate_5xx']:.2%}")
+    c, s = canary.get("p99_ms"), stable.get("p99_ms")
+    if c is not None and s is not None and c > max(a.max_p99_ratio * s, s + a.min_p99_delta_ms):
+        out.append(f"p99 latency {c:.1f} ms vs stable {s:.1f} ms")
+    return out
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--version", required=True, help="canary image tag / app_version")
@@ -78,6 +92,10 @@ def main():
     p.add_argument("--poll", type=int, default=15)
     p.add_argument("--min-requests", type=int, default=30)
     p.add_argument("--max-5xx-delta", type=float, default=0.01)
+    p.add_argument("--max-p99-ratio", type=float, default=2.0)
+    p.add_argument("--min-p99-delta-ms", type=float, default=15.0)
+    p.add_argument("--fast-requests", type=int, default=200,
+                   help="canary requests needed before 5xx/latency can fail the canary early")
     a = p.parse_args()
 
     deadline = time.time() + a.window
@@ -95,6 +113,10 @@ def main():
         if bad:
             reasons.append("invariant violations: " + ", ".join(f"{k}={v['violations']}" for k, v in sorted(bad.items())))
             break
+        if canary.get("requests", 0) >= a.fast_requests and stable.get("requests", 0) >= a.fast_requests:
+            reasons += versus_stable(a, canary, stable)
+            if reasons:
+                break
         if left == 0:
             break
         time.sleep(min(a.poll, left))
@@ -104,8 +126,8 @@ def main():
             reasons.append(f"canary served {canary.get('requests', 0)} payment requests (< {a.min_requests}); no evidence")
         if not inv:
             reasons.append("no reconciler results for this version")
-        if canary and stable and canary["rate_5xx"] > stable["rate_5xx"] + a.max_5xx_delta:
-            reasons.append(f"5xx rate {canary['rate_5xx']:.2%} vs stable {stable['rate_5xx']:.2%}")
+        if canary and stable:
+            reasons += versus_stable(a, canary, stable)
     if reasons:
         verdict = "rollback"
 

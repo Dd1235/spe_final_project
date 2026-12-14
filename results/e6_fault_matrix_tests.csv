@@ -1,0 +1,12 @@
+date,git_sha,fault,caught_by,failing_tests
+2026-12-14T05:58:11Z,25f498c,aml_missing_table,none,
+2026-12-14T05:58:18Z,25f498c,decline_posts_ledger,integration,TestDeclinedChargeHasNoLedgerEntry;TestOutboxToProjectorEndToEnd
+2026-12-14T05:58:26Z,25f498c,fee_float32,none,
+2026-12-14T05:58:30Z,25f498c,fee_truncate,unit,TestComputeKnownValues;TestPropertyMatchesExactRounding
+2026-12-14T05:58:37Z,25f498c,idem_per_instance,none,
+2026-12-14T05:58:45Z,25f498c,key_reuse_unchecked,integration,TestKeyReuseWithDifferentBodyIsRejected;TestPaymentsAPI
+2026-12-14T05:58:52Z,25f498c,n_plus_one,none,
+2026-12-14T05:58:59Z,25f498c,outbox_after_commit,none,
+2026-12-14T05:59:07Z,25f498c,projector_no_dedupe,integration,TestOutboxToProjectorEndToEnd
+2026-12-14T05:59:14Z,25f498c,replay_reposts_entry,integration,TestConcurrentDuplicatesResolveToOneWinner
+2026-12-14T05:59:21Z,25f498c,sign_flip,integration,TestChargeWritesBalancedEntryAndOutboxRow;TestConcurrentDuplicatesResolveToOneWinner;TestDatabaseRejectsUnbalancedEntry;TestInvariantsCleanThenEachTamperIsCaught;TestKeyReuseWithDifferentBodyIsRejected;TestOutboxToProjectorEndToEnd

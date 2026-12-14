@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"github.com/Dd1235/spe_final_project/internal/faults"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -34,6 +35,9 @@ func Setup(service string) Env {
 	ver := buildinfo.AppVersion()
 	log := logging.New(service, ver, cfg.PodName)
 	slog.SetDefault(log)
+	if f := faults.Active(); len(f) > 0 {
+		log.Warn("seeded faults compiled in", "faults", f)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	return Env{Cfg: cfg, Version: ver, Log: log, Ctx: ctx, Stop: stop}
 }

@@ -41,3 +41,8 @@ results/tmp/
 .vscode/
 *.swp
 *.log
+
+# Python bytecode; rapid failure files from fault runs
+__pycache__/
+*.pyc
+**/testdata/rapid/
