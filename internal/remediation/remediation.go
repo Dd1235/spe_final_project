@@ -138,12 +138,14 @@ func Plan(ctx context.Context, pool *pgxpool.Pool, badVersion string) (Report, e
 		return rep, err
 	}
 
-	// Fees: the fee charged (stored fee plus earlier adjustments) against fees.Compute.
+	// Fees: the fee charged (stored fee plus earlier adjustments) against fees.Compute. Charges
+	// reversed in full, in this plan or an earlier run, need no adjustment.
 	rows, err = tx.Query(ctx, `
 		SELECT p.id, p.customer_id, p.merchant_id, p.amount_minor, p.fee_minor,
 		       COALESCE((SELECT sum(fee_delta_minor) FROM corrections c WHERE c.payment_id = p.id), 0)
 		FROM payments p
 		WHERE p.app_version = $1 AND p.status = 'succeeded'
+		  AND NOT EXISTS (SELECT 1 FROM corrections c WHERE c.payment_id = p.id AND c.kind = 'duplicate_reversal')
 		ORDER BY p.id`, badVersion)
 	if err != nil {
 		return rep, err

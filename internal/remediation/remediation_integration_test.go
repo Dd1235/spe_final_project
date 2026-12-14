@@ -87,9 +87,11 @@ func TestRemediationRepairsWhatABadReleaseWrote(t *testing.T) {
 	}
 	project(t, pool)
 
-	// The fee bug: three of the bad release's charges took one paisa too much, consistently in
-	// the payment row and in the postings (as the float32 build does).
-	for _, id := range badIDs[:3] {
+	// The fee bug: four of the bad release's charges took one paisa too much, consistently in
+	// the payment row and in the postings (as the float32 build does). b9 is one of them, and its
+	// duplicate below inherits the wrong fee: the reversal must undo the fee actually charged,
+	// and no later plan may adjust the fee of a charge already refunded.
+	for _, id := range append(badIDs[:3:3], badIDs[9]) {
 		exec(t, pool, `UPDATE payments SET fee_minor = fee_minor + 1 WHERE id = $1`, id)
 		// One statement, so the entry is never unbalanced at commit (the trigger would refuse).
 		exec(t, pool, `UPDATE postings SET amount_minor = amount_minor + CASE WHEN account_id = 'platform:fees' THEN 1 ELSE -1 END
@@ -116,15 +118,15 @@ func TestRemediationRepairsWhatABadReleaseWrote(t *testing.T) {
 		FROM payments d WHERE d.idempotency_key LIKE 'pod-2/%' AND b.merchant_id = d.merchant_id`)
 
 	before := violations(t, pool, "bad")
-	if before["I3"] != 3 || before["I4"] != 2 {
-		t.Fatalf("setup: want I3=3 and I4=2 before remediation, got %v", before)
+	if before["I3"] != 5 || before["I4"] != 2 {
+		t.Fatalf("setup: want I3=5 and I4=2 before remediation, got %v", before)
 	}
 
 	plan, err := remediation.Plan(ctx, pool, "bad")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.FeeAdjustments != 3 || plan.DuplicateReversals != 1 || plan.PaymentsByVersion != 11 {
+	if plan.FeeAdjustments != 4 || plan.DuplicateReversals != 1 || plan.PaymentsByVersion != 11 {
 		t.Fatalf("plan: %+v", plan)
 	}
 	if plan.CustomerRefunds != 120_000+9*7_919 {
@@ -143,7 +145,7 @@ func TestRemediationRepairsWhatABadReleaseWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if done.Applied != 4 || done.Skipped != 0 {
+	if done.Applied != 5 || done.Skipped != 0 {
 		t.Fatalf("apply: %+v", done)
 	}
 	project(t, pool)
@@ -163,14 +165,14 @@ func TestRemediationRepairsWhatABadReleaseWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(again.Findings) != 0 || again.AlreadyCorrected != 4 {
+	if len(again.Findings) != 0 || again.AlreadyCorrected != 5 {
 		t.Fatalf("re-plan: %+v", again)
 	}
 	replay, err := remediation.Apply(ctx, pool, plan, "INC-1 replay")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if replay.Applied != 0 || replay.Skipped != 4 {
+	if replay.Applied != 0 || replay.Skipped != 5 {
 		t.Fatalf("replay: %+v", replay)
 	}
 }
