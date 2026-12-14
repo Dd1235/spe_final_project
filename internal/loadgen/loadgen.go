@@ -55,11 +55,11 @@ type Counters struct {
 	// earlier attempt had in fact committed, and only the idempotency key prevented a second charge.
 	UnknownOutcome   atomic.Int64
 	UnknownCommitted atomic.Int64
-	Skipped    atomic.Int64 // not sent because MaxInflight was reached
-	Audited    atomic.Int64
-	Lost       atomic.Int64 // accepted, but no payment exists
-	Duplicated atomic.Int64 // extra payments beyond one per key
-	Declined   atomic.Int64
+	Skipped          atomic.Int64 // not sent because MaxInflight was reached
+	Audited          atomic.Int64
+	Lost             atomic.Int64 // accepted, but no payment exists
+	Duplicated       atomic.Int64 // extra payments beyond one per key
+	Declined         atomic.Int64
 }
 
 // Summary is the final result of a run.
