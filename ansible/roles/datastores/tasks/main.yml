@@ -1,0 +1,45 @@
+- name: Namespace, service accounts and shared config
+  kubernetes.core.k8s:
+    context: "{{ kube_context }}"
+    state: present
+    apply: true
+    template: "{{ manifests }}/namespace.yaml.j2"
+
+- name: Fallback DB secret (only when Vault is disabled)
+  when: not vault_enabled
+  kubernetes.core.k8s:
+    context: "{{ kube_context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata: { name: tally-db-fallback, namespace: "{{ k8s_namespace }}" }
+      stringData:
+        POSTGRES_PASSWORD: "{{ postgres_admin_password }}"
+        DATABASE_URL: "postgres://postgres:{{ postgres_admin_password | urlencode }}@postgres.{{ k8s_namespace }}.svc.cluster.local:5432/tally?sslmode=disable"
+  no_log: true
+
+- name: PostgreSQL and Kafka
+  kubernetes.core.k8s:
+    context: "{{ kube_context }}"
+    state: present
+    apply: true
+    template: "{{ manifests }}/{{ item }}"
+  loop: [postgres.yaml.j2, kafka.yaml.j2]
+
+- name: Wait for PostgreSQL and Kafka to be ready
+  kubernetes.core.k8s_info:
+    context: "{{ kube_context }}"
+    kind: Pod
+    namespace: "{{ k8s_namespace }}"
+    label_selectors: ["app={{ item }}"]
+    wait: true
+    wait_condition: { type: Ready, status: "True" }
+    wait_timeout: 600
+  loop: [postgres, kafka]
+
+- name: Point Vault's database secrets engine at PostgreSQL
+  when: vault_enabled
+  ansible.builtin.include_role:
+    name: vault
+    tasks_from: database

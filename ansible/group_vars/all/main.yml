@@ -1,0 +1,36 @@
+# --- cluster ---
+minikube_profile: tally
+kube_context: tally
+minikube_cpus: 4
+minikube_memory: 6144
+minikube_k8s_version: v1.37.0
+
+# --- application ---
+k8s_namespace: tally
+image_repo: deepya123/tally
+image_tag: latest
+track: stable            # stable | canary | abort
+canary_replicas: 1
+payments_node_port: 30080
+hpa_min: 2
+hpa_max: 5
+hpa_cpu_target: 60
+recon_interval: 10s
+recon_window: 10m
+kafka_version: 4.3.2
+
+# --- vault ---
+vault_enabled: true
+vault_namespace: vault
+vault_chart_version: 0.35.0
+vault_db_ttl: 1h
+vault_db_max_ttl: 24h
+
+# --- logging ---
+elk_version: 8.19.26
+logstash_host: host.minikube.internal
+elasticsearch_url: http://localhost:9200
+kibana_url: http://localhost:5601
+
+repo_root: "{{ playbook_dir | dirname }}"
+manifests: "{{ repo_root }}/deploy/k8s"

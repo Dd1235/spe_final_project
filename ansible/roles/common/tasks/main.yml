@@ -1,0 +1,41 @@
+# Tooling on the control machine: docker, kubectl, helm, minikube, go, and the Python
+# kubernetes client that the kubernetes.core modules use.
+- name: Install CLI tools (macOS, Homebrew)
+  when: ansible_facts.os_family == 'Darwin'
+  community.general.homebrew:
+    name: [kubectl, helm, minikube, go]
+    state: present
+
+- name: Install Docker and prerequisites (Debian/Ubuntu)
+  when: ansible_facts.os_family == 'Debian'
+  ansible.builtin.apt:
+    name: [docker.io, docker-compose-v2, python3-kubernetes, curl, golang-go]
+    state: present
+    update_cache: true
+
+- name: Install kubectl, helm and minikube binaries (Linux)
+  when: ansible_facts.os_family == 'Debian'
+  ansible.builtin.get_url:
+    url: "{{ item.url }}"
+    dest: "/usr/local/bin/{{ item.name }}"
+    mode: "0755"
+  loop:
+    - { name: kubectl, url: "https://dl.k8s.io/release/{{ minikube_k8s_version }}/bin/linux/{{ arch }}/kubectl" }
+    - { name: minikube, url: "https://storage.googleapis.com/minikube/releases/latest/minikube-linux-{{ arch }}" }
+  vars:
+    arch: "{{ 'arm64' if ansible_facts.architecture in ['aarch64', 'arm64'] else 'amd64' }}"
+
+- name: Install helm (Linux)
+  when: ansible_facts.os_family == 'Debian'
+  ansible.builtin.shell: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+  args:
+    creates: /usr/local/bin/helm
+
+- name: Check every required command is on PATH
+  ansible.builtin.command: "which {{ item }}"
+  loop: [docker, kubectl, helm, minikube]
+  changed_when: false
+
+- name: Check the Python kubernetes client is importable
+  ansible.builtin.command: "{{ ansible_playbook_python }} -c 'import kubernetes'"
+  changed_when: false

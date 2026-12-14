@@ -1,0 +1,9 @@
+# Application deploy only; this is what Jenkins runs.
+#   ansible-playbook deploy.yml -e image_tag=<sha> -e track=canary   # one canary pod
+#   ansible-playbook deploy.yml -e image_tag=<sha> -e track=stable   # rolling update, canary to 0
+#   ansible-playbook deploy.yml -e track=abort                       # rollback: canary to 0
+- name: Deploy Tally
+  hosts: control
+  gather_facts: false
+  roles:
+    - role: app

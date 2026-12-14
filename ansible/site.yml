@@ -1,0 +1,23 @@
+# Full environment bring-up: cluster, Vault, ELK, Filebeat, Postgres, Kafka, and the app.
+#   ansible-playbook site.yml -e image_tag=<sha>
+- name: Bring up the Tally environment
+  hosts: control
+  gather_facts: true
+  vars_files:
+    - secrets/vault.yml
+  roles:
+    - role: common
+      tags: [common]
+    - role: cluster
+      tags: [cluster]
+    - role: vault
+      when: vault_enabled
+      tags: [vault]
+    - role: elk
+      tags: [elk]
+    - role: observability
+      tags: [observability]
+    - role: datastores
+      tags: [datastores]
+    - role: app
+      tags: [app]

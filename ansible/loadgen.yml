@@ -1,0 +1,21 @@
+# Starts an in-cluster load generator Job (replacing any previous one).
+#   ansible-playbook loadgen.yml -e loadgen_rate=100 -e loadgen_duration=10m
+- name: Run the load generator in the cluster
+  hosts: control
+  gather_facts: false
+  tasks:
+    - name: Remove the previous loadgen Job
+      kubernetes.core.k8s:
+        context: "{{ kube_context }}"
+        state: absent
+        kind: Job
+        name: "{{ loadgen_name | default('loadgen') }}"
+        namespace: "{{ k8s_namespace }}"
+        delete_options: { propagationPolicy: Foreground }
+        wait: true
+
+    - name: Start loadgen ({{ loadgen_rate | default(50) }} req/s for {{ loadgen_duration | default('10m') }})
+      kubernetes.core.k8s:
+        context: "{{ kube_context }}"
+        state: present
+        template: "k8s/loadgen-job.yaml.j2"

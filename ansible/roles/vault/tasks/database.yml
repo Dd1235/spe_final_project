@@ -1,0 +1,5 @@
+# Runs after Postgres is up: the database secrets engine needs to log in to it.
+- name: Configure the database secrets engine
+  ansible.builtin.include_tasks: run_script.yml
+  vars:
+    vault_script: database.sh.j2

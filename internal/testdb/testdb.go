@@ -33,7 +33,7 @@ func New(t testing.TB) *pgxpool.Pool {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	name := fmt.Sprintf("tally_test_%d_%d", time.Now().UnixNano()%1e9, rand.IntN(1e6))
+	name := fmt.Sprintf("tally_test_%d_%d", time.Now().UnixNano()%1e9, rand.IntN(1e6)) // #nosec G404 -- unique test DB name
 	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {
 		t.Fatalf("connect admin: %v", err)

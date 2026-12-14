@@ -1,0 +1,55 @@
+# ELK on the host (outside the cluster). Filebeat in Kubernetes ships to Logstash :5044;
+# Jenkins posts deploy/rollback events to Logstash :8095; Kibana on http://localhost:5601.
+name: tally-elk
+
+services:
+  elasticsearch:
+    restart: unless-stopped
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELK_VERSION:-8.19.26}
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"       # demo only: localhost-bound, no auth
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+    ports: ["127.0.0.1:9200:9200"]
+    volumes: [esdata:/usr/share/elasticsearch/data]
+    mem_limit: 1200m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s >/dev/null"]
+      interval: 10s
+      retries: 30
+
+  logstash:
+    restart: unless-stopped
+    image: docker.elastic.co/logstash/logstash:${ELK_VERSION:-8.19.26}
+    environment:
+      LS_JAVA_OPTS: -Xms256m -Xmx256m
+      xpack.monitoring.enabled: "false"
+      config.reload.automatic: "true"
+      pipeline.ecs_compatibility: disabled   # keep our flat field names (no event.original)
+    volumes:
+      - ./logstash/pipeline:/usr/share/logstash/pipeline:ro
+    ports:
+      - "5044:5044"            # beats (from the cluster; must listen beyond localhost)
+      - "127.0.0.1:8095:8095"  # http events from Jenkins
+    mem_limit: 700m
+    depends_on:
+      elasticsearch: { condition: service_healthy }
+
+  kibana:
+    restart: unless-stopped
+    image: docker.elastic.co/kibana/kibana:${ELK_VERSION:-8.19.26}
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      TELEMETRY_OPTIN: "false"
+    ports: ["127.0.0.1:5601:5601"]
+    mem_limit: 900m
+    depends_on:
+      elasticsearch: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:5601/api/status | grep -q '\"level\":\"available\"'"]
+      interval: 10s
+      retries: 40
+
+volumes:
+  esdata:

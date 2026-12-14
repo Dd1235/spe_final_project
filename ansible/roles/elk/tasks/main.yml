@@ -1,0 +1,40 @@
+- name: Start Elasticsearch, Logstash and Kibana (Docker Compose)
+  ansible.builtin.command: docker compose -f {{ repo_root }}/elk/docker-compose.yml up -d --wait --wait-timeout 300
+  environment:
+    ELK_VERSION: "{{ elk_version }}"
+  register: compose
+  changed_when: "'Started' in compose.stderr or 'Created' in compose.stderr"
+
+- name: Index template for tally-logs-*
+  ansible.builtin.uri:
+    url: "{{ elasticsearch_url }}/_index_template/tally-logs"
+    method: PUT
+    body_format: json
+    body: "{{ lookup('file', repo_root + '/elk/elasticsearch/index-template.json') }}"
+
+- name: Wait for Kibana
+  ansible.builtin.uri:
+    url: "{{ kibana_url }}/api/status"
+    return_content: true
+  register: kb
+  until: kb.status == 200 and 'available' in kb.content
+  retries: 60
+  delay: 5
+
+- name: Import the "Tally ops" data view, visualizations and dashboard
+  ansible.builtin.uri:
+    url: "{{ kibana_url }}/api/saved_objects/_import?overwrite=true"
+    method: POST
+    headers: { kbn-xsrf: "true" }
+    body_format: form-multipart
+    body:
+      file:
+        filename: "{{ repo_root }}/elk/kibana/tally-dashboard.ndjson"
+        mime_type: application/ndjson
+    return_content: true
+  register: kb_import
+  failed_when: kb_import.status != 200 or not kb_import.json.success
+
+- name: Dashboard URL
+  ansible.builtin.debug:
+    msg: "{{ kibana_url }}/app/dashboards#/view/tally-ops ({{ kb_import.json.successCount }} objects imported)"

@@ -1,0 +1,16 @@
+- name: Filebeat DaemonSet (ships tally namespace logs to Logstash at {{ logstash_host }}:5044)
+  kubernetes.core.k8s:
+    context: "{{ kube_context }}"
+    state: present
+    apply: true
+    template: "{{ manifests }}/filebeat.yaml.j2"
+
+- name: Wait for Filebeat to be running
+  kubernetes.core.k8s_info:
+    context: "{{ kube_context }}"
+    kind: Pod
+    namespace: logging
+    label_selectors: [app=filebeat]
+    wait: true
+    wait_condition: { type: Ready, status: "True" }
+    wait_timeout: 300

@@ -1,0 +1,80 @@
+# track=stable: migrate, rolling update of payments-api and workers, canary to 0.
+# track=canary: migrate, one canary pod of the new version beside the stable pods.
+# track=abort:  canary to 0 (automatic rollback after a failed canary gate).
+- name: Validate track
+  ansible.builtin.assert:
+    that: track in ['stable', 'canary', 'abort']
+    fail_msg: "track must be stable, canary or abort (got {{ track }})"
+
+- name: Namespace, service accounts and shared config
+  when: track != 'abort'
+  kubernetes.core.k8s:
+    context: "{{ kube_context }}"
+    state: present
+    apply: true
+    template: "{{ manifests }}/namespace.yaml.j2"
+
+- name: Run database migrations for {{ image_tag }}
+  when: track != 'abort'
+  kubernetes.core.k8s:
+    context: "{{ kube_context }}"
+    state: present
+    template: "{{ manifests }}/migrate-job.yaml.j2"
+    wait: true
+    wait_condition: { type: Complete, status: "True" }
+    wait_timeout: 300
+
+- name: Service, PodDisruptionBudget and HorizontalPodAutoscaler
+  when: track != 'abort'
+  kubernetes.core.k8s:
+    context: "{{ kube_context }}"
+    state: present
+    apply: true
+    template: "{{ manifests }}/payments-api-service.yaml.j2"
+
+- name: Check whether the stable Deployment exists
+  kubernetes.core.k8s_info:
+    context: "{{ kube_context }}"
+    kind: Deployment
+    name: payments-api
+    namespace: "{{ k8s_namespace }}"
+  register: stable_dep
+
+- name: Deploy payments-api ({{ track }}, {{ image_tag }})
+  when: track in ['stable', 'canary']
+  kubernetes.core.k8s:
+    context: "{{ kube_context }}"
+    state: present
+    apply: true
+    template: "{{ manifests }}/payments-api.yaml.j2"
+    wait: true
+    wait_timeout: 300
+  vars:
+    # Replica count is set on first install only; afterwards the HPA owns it.
+    first_install: "{{ stable_dep.resources | length == 0 }}"
+
+- name: Deploy outbox-relay, balance-projector and reconciler
+  when: track == 'stable'
+  kubernetes.core.k8s:
+    context: "{{ kube_context }}"
+    state: present
+    apply: true
+    template: "{{ manifests }}/workers.yaml.j2"
+    wait: true
+    wait_timeout: 300
+
+- name: Scale the canary to zero
+  when: track in ['stable', 'abort']
+  kubernetes.core.k8s_scale:
+    context: "{{ kube_context }}"
+    kind: Deployment
+    name: payments-api-canary
+    namespace: "{{ k8s_namespace }}"
+    replicas: 0
+    wait: true
+    wait_timeout: 120
+  failed_when: false
+
+- name: Summary
+  ansible.builtin.debug:
+    msg: "payments-api {{ track }} -> {{ image_repo }}:{{ image_tag }}"

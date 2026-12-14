@@ -1,0 +1,26 @@
+- name: Read minikube status
+  ansible.builtin.command: minikube -p {{ minikube_profile }} status --format={% raw %}'{{.Host}}'{% endraw %}
+  register: mk_status
+  changed_when: false
+  failed_when: false
+
+- name: Start minikube
+  when: mk_status.stdout != 'Running'
+  ansible.builtin.command: >
+    minikube start -p {{ minikube_profile }} --driver=docker
+    --cpus={{ minikube_cpus }} --memory={{ minikube_memory }}
+    --kubernetes-version={{ minikube_k8s_version }}
+  changed_when: true
+
+- name: Enable metrics-server (required by the HPA)
+  ansible.builtin.command: minikube -p {{ minikube_profile }} addons enable metrics-server
+  register: ms
+  changed_when: "'enabled' in ms.stdout and 'already' not in ms.stdout"
+
+- name: Wait for the node to be Ready
+  kubernetes.core.k8s_info:
+    context: "{{ kube_context }}"
+    kind: Node
+    wait: true
+    wait_condition: { type: Ready, status: "True" }
+    wait_timeout: 300

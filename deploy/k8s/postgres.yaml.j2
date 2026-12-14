@@ -1,0 +1,72 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: {{ k8s_namespace }}
+spec:
+  selector: { app: postgres }
+  ports: [{ name: pg, port: 5432, targetPort: 5432 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: {{ k8s_namespace }}
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels: { app: postgres }
+  template:
+    metadata:
+      labels: { app: postgres, app.kubernetes.io/part-of: tally }
+      annotations:
+        app.kubernetes.io/component: database
+{% if vault_enabled %}
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/role: "postgres"
+        vault.hashicorp.com/agent-inject-secret-pg-password: "secret/data/tally/postgres-admin"
+        vault.hashicorp.com/agent-inject-template-pg-password: |
+          {% raw %}{{- with secret "secret/data/tally/postgres-admin" -}}{{ .Data.data.password }}{{- end -}}{% endraw %}
+
+        vault.hashicorp.com/agent-requests-cpu: "10m"
+        vault.hashicorp.com/agent-limits-cpu: "100m"
+        vault.hashicorp.com/agent-requests-mem: "24Mi"
+        vault.hashicorp.com/agent-limits-mem: "64Mi"
+{% endif %}
+    spec:
+      serviceAccountName: postgres
+      securityContext: { fsGroup: 70 }
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          args: ["-c", "max_connections=200", "-c", "shared_buffers=128MB"]
+          env:
+            - { name: POSTGRES_DB, value: tally }
+            - { name: POSTGRES_USER, value: postgres }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+{% if vault_enabled %}
+            # The entrypoint reads the admin password from the Vault-rendered file at first boot.
+            - { name: POSTGRES_PASSWORD_FILE, value: /vault/secrets/pg-password }
+{% else %}
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: tally-db-fallback, key: POSTGRES_PASSWORD } }
+{% endif %}
+          ports: [{ containerPort: 5432, name: pg }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "postgres", "-d", "tally"] }
+            periodSeconds: 5
+          livenessProbe:
+            exec: { command: ["pg_isready", "-U", "postgres", "-d", "tally"] }
+            periodSeconds: 15
+            failureThreshold: 6
+          resources:
+            requests: { cpu: 150m, memory: 256Mi }
+            limits: { cpu: "1500m", memory: 768Mi }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 2Gi } }

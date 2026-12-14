@@ -1,0 +1,34 @@
+# In-cluster load generator. It goes through the payments-api Service, so traffic is spread
+# over every ready pod (stable and canary) exactly as real clients would see it.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ loadgen_name | default('loadgen') }}
+  namespace: {{ k8s_namespace }}
+  labels: { app: loadgen }
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: { app: loadgen, app.kubernetes.io/part-of: tally }
+    spec:
+      serviceAccountName: loadgen
+      restartPolicy: Never
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: loadgen
+          image: {{ loadgen_image | default(image_repo ~ ':' ~ image_tag) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/loadgen"]
+          env: [{ name: APP_VERSION, value: "{{ image_tag }}" }]
+          args:
+            - "-target=http://payments-api.{{ k8s_namespace }}.svc.cluster.local"
+            - "-rate={{ loadgen_rate | default(50) }}"
+            - "-duration={{ loadgen_duration | default('10m') }}"
+            - "-retry-frac={{ loadgen_retry_frac | default(0.10) }}"
+            - "-label={{ loadgen_label | default('k8s') }}"
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { cpu: "1", memory: 256Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }

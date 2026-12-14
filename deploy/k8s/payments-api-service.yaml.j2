@@ -1,0 +1,46 @@
+# One Service selects both tracks (app=payments-api), so a canary pod takes its share of
+# traffic: with 2 stable pods and 1 canary, about a third.
+apiVersion: v1
+kind: Service
+metadata:
+  name: payments-api
+  namespace: {{ k8s_namespace }}
+spec:
+  type: NodePort
+  selector: { app: payments-api }
+  ports:
+    - { name: http, port: 80, targetPort: http, nodePort: {{ payments_node_port }} }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: payments-api
+  namespace: {{ k8s_namespace }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: payments-api, track: stable }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: payments-api
+  namespace: {{ k8s_namespace }}
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: payments-api }
+  minReplicas: {{ hpa_min }}
+  maxReplicas: {{ hpa_max }}
+  metrics:
+    # Only the app container counts; the Vault Agent sidecar would dilute the percentage.
+    - type: ContainerResource
+      containerResource:
+        name: cpu
+        container: payments-api
+        target: { type: Utilization, averageUtilization: {{ hpa_cpu_target }} }
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies: [{ type: Pods, value: 2, periodSeconds: 15 }]
+    scaleDown:
+      stabilizationWindowSeconds: 120
+      policies: [{ type: Pods, value: 1, periodSeconds: 60 }]

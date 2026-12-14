@@ -1,0 +1,75 @@
+{# Rendered once per track: track=stable -> Deployment payments-api (HPA-managed),
+    track=canary -> Deployment payments-api-canary with canary_replicas pods. #}
+{% set name = 'payments-api' if track == 'stable' else 'payments-api-canary' %}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ name }}
+  namespace: {{ k8s_namespace }}
+  labels: { app: payments-api, track: {{ track }}, version: "{{ image_tag }}" }
+spec:
+{% if track == 'canary' %}
+  replicas: {{ canary_replicas }}
+{% elif first_install | default(false) | bool %}
+  replicas: {{ hpa_min }}
+{% endif %}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels: { app: payments-api, track: {{ track }} }
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  template:
+    metadata:
+      labels: { app: payments-api, track: {{ track }}, version: "{{ image_tag }}", app.kubernetes.io/part-of: tally }
+      annotations:
+        app.kubernetes.io/component: api
+{% set vault_role = 'payments-api' %}{% set vault_secret_path = 'database/creds/payments-api' %}{% set vault_pre_populate_only = false %}
+{% include 'k8s/_vault.j2' %}
+    spec:
+      serviceAccountName: payments-api
+      terminationGracePeriodSeconds: 30
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: payments-api
+          image: {{ image_repo }}:{{ image_tag }}
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/payments-api"]
+          ports: [{ name: http, containerPort: 8080 }]
+          envFrom: [{ configMapRef: { name: tally-config } }]
+          env:
+            - { name: APP_VERSION, value: "{{ image_tag }}" }
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+{% include 'k8s/_dbenv.j2' %}
+            - { name: SHUTDOWN_GRACE, value: "20s" }
+{% if ablate_graceful_shutdown | default(false) %}
+            - { name: ABLATE_GRACEFUL_SHUTDOWN, value: "true" }
+{% endif %}
+{% if ablate_idempotency | default(false) %}
+            - { name: ABLATE_IDEMPOTENCY, value: "true" }
+{% endif %}
+{% if ablate_outbox | default(false) %}
+            - { name: ABLATE_OUTBOX, value: "true" }
+{% endif %}
+          startupProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 1
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+{% if not (ablate_graceful_shutdown | default(false)) %}
+          lifecycle:
+            # Keep serving while kube-proxy and endpoints drop this pod, then SIGTERM drains.
+            preStop: { sleep: { seconds: 5 } }
+{% endif %}
+          resources:
+            requests: { cpu: 100m, memory: 48Mi }
+            limits: { cpu: 500m, memory: 128Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }

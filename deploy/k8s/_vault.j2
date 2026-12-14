@@ -1,0 +1,22 @@
+{# Vault Agent Injector annotations. Usage: {% include 'k8s/_vault.j2' %} with vault_role and
+    vault_secret_path set. Renders /vault/secrets/db.json as {"username": ..., "password": ...}. #}
+{% if vault_enabled %}
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/role: "{{ vault_role }}"
+        vault.hashicorp.com/agent-inject-secret-db.json: "{{ vault_secret_path }}"
+        vault.hashicorp.com/agent-inject-template-db.json: |
+{% if vault_secret_path.startswith('database/') %}
+          {% raw %}{{- with secret "{% endraw %}{{ vault_secret_path }}{% raw %}" -}}{"username":"{{ .Data.username }}","password":"{{ .Data.password }}"}{{- end -}}{% endraw %}
+
+{% else %}
+          {% raw %}{{- with secret "{% endraw %}{{ vault_secret_path }}{% raw %}" -}}{"username":"{{ .Data.data.username }}","password":"{{ .Data.data.password }}"}{{- end -}}{% endraw %}
+
+{% endif %}
+        vault.hashicorp.com/agent-requests-cpu: "10m"
+        vault.hashicorp.com/agent-limits-cpu: "100m"
+        vault.hashicorp.com/agent-requests-mem: "24Mi"
+        vault.hashicorp.com/agent-limits-mem: "64Mi"
+{% if vault_pre_populate_only | default(false) %}
+        vault.hashicorp.com/agent-pre-populate-only: "true"
+{% endif %}
+{% endif %}

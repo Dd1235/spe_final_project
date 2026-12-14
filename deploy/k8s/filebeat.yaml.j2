@@ -1,0 +1,99 @@
+# Filebeat DaemonSet: tails container logs of the tally namespace and ships them to Logstash
+# on the host. add_kubernetes_metadata adds pod, container and label fields.
+apiVersion: v1
+kind: Namespace
+metadata: { name: logging }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: filebeat, namespace: logging }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: filebeat }
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, pods, nodes]
+    verbs: [get, watch, list]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: filebeat }
+subjects: [{ kind: ServiceAccount, name: filebeat, namespace: logging }]
+roleRef: { kind: ClusterRole, name: filebeat, apiGroup: rbac.authorization.k8s.io }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: filebeat-config, namespace: logging }
+data:
+  filebeat.yml: |
+    filebeat.inputs:
+      - type: filestream
+        id: tally-containers
+        paths:
+          - /var/log/containers/*_{{ k8s_namespace }}_*.log
+        prospector.scanner.symlinks: true
+        parsers:
+          - container: ~
+        processors:
+          - add_kubernetes_metadata:
+              host: ${NODE_NAME}
+              matchers:
+                - logs_path:
+                    logs_path: "/var/log/containers/"
+          # Vault Agent sidecars are noisy and not JSON; keep only the app containers.
+          - drop_event:
+              when:
+                or:
+                  - equals: { kubernetes.container.name: vault-agent }
+                  - equals: { kubernetes.container.name: vault-agent-init }
+    output.logstash:
+      hosts: ["{{ logstash_host }}:5044"]
+    logging.level: warning
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: { name: filebeat, namespace: logging }
+spec:
+  selector:
+    matchLabels: { app: filebeat }
+  template:
+    metadata:
+      labels: { app: filebeat }
+    spec:
+      serviceAccountName: filebeat
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: filebeat
+          image: docker.elastic.co/beats/filebeat:{{ elk_version }}
+          args: ["-c", "/etc/filebeat.yml", "-e"]
+          env:
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+          securityContext: { runAsUser: 0 }
+          resources:
+            requests: { cpu: 30m, memory: 64Mi }
+            limits: { cpu: 300m, memory: 200Mi }
+          volumeMounts:
+            - { name: config, mountPath: /etc/filebeat.yml, subPath: filebeat.yml, readOnly: true }
+            - { name: data, mountPath: /usr/share/filebeat/data }
+            - { name: varlogcontainers, mountPath: /var/log/containers, readOnly: true }
+            - { name: varlogpods, mountPath: /var/log/pods, readOnly: true }
+            - { name: varlibdockercontainers, mountPath: /var/lib/docker/containers, readOnly: true }
+      volumes:
+        - name: config
+          configMap: { name: filebeat-config, defaultMode: 0640 }
+        - name: data
+          hostPath: { path: /var/lib/filebeat-data, type: DirectoryOrCreate }
+        - name: varlogcontainers
+          hostPath: { path: /var/log/containers }
+        - name: varlogpods
+          hostPath: { path: /var/log/pods }
+        - name: varlibdockercontainers
+          hostPath: { path: /var/lib/docker/containers }

@@ -1,0 +1,9 @@
+{# Database connection env for an app container. #}
+            - name: DATABASE_URL
+{% if vault_enabled %}
+              valueFrom: { configMapKeyRef: { name: tally-config, key: DATABASE_URL } }
+            - name: DB_CREDS_FILE
+              valueFrom: { configMapKeyRef: { name: tally-config, key: DB_CREDS_FILE } }
+{% else %}
+              valueFrom: { secretKeyRef: { name: tally-db-fallback, key: DATABASE_URL } }
+{% endif %}

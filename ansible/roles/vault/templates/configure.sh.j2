@@ -1,0 +1,39 @@
+set -eu
+export VAULT_ADDR=http://127.0.0.1:8200
+export VAULT_TOKEN='{{ vault_root_token }}'
+
+vault auth list | grep -q '^kubernetes/' || vault auth enable kubernetes
+vault write auth/kubernetes/config kubernetes_host="https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT}" >/dev/null
+vault secrets list | grep -q '^secret/' || vault secrets enable -path=secret kv-v2
+
+# Postgres superuser password: Postgres reads it at first boot, migrations use it.
+vault kv put secret/tally/postgres-admin username=postgres password='{{ postgres_admin_password }}' >/dev/null
+{% if dockerhub_username | default('') | length > 0 %}
+# Docker Hub token for Jenkins.
+vault kv put secret/tally/dockerhub username='{{ dockerhub_username }}' token='{{ dockerhub_token }}' >/dev/null
+{% endif %}
+
+# One policy and one Kubernetes auth role per service account.
+vault policy write postgres - <<'P'
+path "secret/data/tally/postgres-admin" { capabilities = ["read"] }
+P
+vault policy write migrate - <<'P'
+path "secret/data/tally/postgres-admin" { capabilities = ["read"] }
+P
+for svc in payments-api outbox-relay balance-projector reconciler; do
+  printf 'path "database/creds/%s" { capabilities = ["read"] }\n' "$svc" | vault policy write "$svc" -
+done
+for sa in postgres migrate payments-api outbox-relay balance-projector reconciler; do
+  vault write "auth/kubernetes/role/$sa" \
+    bound_service_account_names="$sa" \
+    bound_service_account_namespaces='{{ k8s_namespace }}' \
+    policies="$sa" ttl=1h >/dev/null
+done
+
+# Jenkins reads the Docker Hub token with an AppRole (role_id + secret_id kept in Jenkins).
+vault auth list | grep -q '^approle/' || vault auth enable approle
+vault policy write jenkins - <<'P'
+path "secret/data/tally/dockerhub" { capabilities = ["read"] }
+P
+vault write auth/approle/role/jenkins token_policies=jenkins token_ttl=15m secret_id_ttl=0 >/dev/null
+echo "vault configured: kubernetes auth, kv secret/tally/*, roles for 6 service accounts, approle jenkins"

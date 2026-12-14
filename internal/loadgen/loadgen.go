@@ -205,8 +205,8 @@ func (r *Runner) oneCharge(ctx context.Context, i int) {
 	r.C.Accepted.Add(1)
 
 	// Simulated network retry: the client never saw our 2xx, so it sends the same request again.
-	if rand.Float64() < r.Opt.RetryFrac {
-		time.Sleep(time.Duration(rand.IntN(400)) * time.Millisecond)
+	if randFloat() < r.Opt.RetryFrac {
+		time.Sleep(time.Duration(randInt(400)) * time.Millisecond)
 		for attempt := 1; attempt <= r.Opt.MaxAttempts; attempt++ {
 			code, err := r.post(ctx, key, body, false)
 			if err == nil && code == http.StatusOK {
@@ -230,18 +230,18 @@ func (r *Runner) oneCharge(ctx context.Context, i int) {
 
 func (r *Runner) randomCharge() []byte {
 	c := charge{
-		CustomerID: fmt.Sprintf("c-%04d", rand.IntN(r.Opt.Customers)),
-		MerchantID: fmt.Sprintf("m-%03d", rand.IntN(r.Opt.Merchants)),
+		CustomerID: fmt.Sprintf("c-%04d", randInt(r.Opt.Customers)),
+		MerchantID: fmt.Sprintf("m-%03d", randInt(r.Opt.Merchants)),
 	}
-	switch x := rand.Float64(); {
+	switch x := randFloat(); {
 	case x < 0.60: // whole rupees, Rs 1 - Rs 2,000
-		c.AmountMinor = int64(1+rand.IntN(2000)) * 100
+		c.AmountMinor = int64(1+randInt(2000)) * 100
 	case x < 0.99: // arbitrary paise
-		c.AmountMinor = 100 + rand.Int64N(500_000)
+		c.AmountMinor = 100 + randInt64(500_000)
 	case x < 0.995: // over the limit: declined
 		c.AmountMinor = 6_000_000
 	default: // blocked customer: declined
-		c.CustomerID = fmt.Sprintf("blocked-%03d", rand.IntN(50))
+		c.CustomerID = fmt.Sprintf("blocked-%03d", randInt(50))
 		c.AmountMinor = 10_000
 	}
 	b, _ := json.Marshal(c)
@@ -462,3 +462,8 @@ func (s Summary) CSVRow(ts time.Time) string {
 		s.Lost, s.Duplicated, s.DupCreated, s.Replays, s.HTTP5xx, s.NetErrors, s.Skipped,
 		s.P50, s.P95, s.P99, s.Max, strings.Join(vs, ";"))
 }
+
+// Random numbers here only shape synthetic traffic; nothing is security sensitive.
+func randFloat() float64      { return rand.Float64() } // #nosec G404 -- synthetic load
+func randInt(n int) int       { return rand.IntN(n) }   // #nosec G404 -- synthetic load
+func randInt64(n int64) int64 { return rand.Int64N(n) } // #nosec G404 -- synthetic load

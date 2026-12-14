@@ -1,0 +1,61 @@
+{% set workers = [
+  {'name': 'outbox-relay',      'role': 'outbox-relay',      'replicas': 1, 'cpu': '50m', 'cpu_limit': '300m'},
+  {'name': 'balance-projector', 'role': 'balance-projector', 'replicas': 1, 'cpu': '50m', 'cpu_limit': '300m'},
+  {'name': 'reconciler',        'role': 'reconciler',        'replicas': 1, 'cpu': '20m', 'cpu_limit': '300m'},
+] %}
+{% for w in workers %}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ w.name }}
+  namespace: {{ k8s_namespace }}
+  labels: { app: {{ w.name }}, version: "{{ image_tag }}" }
+spec:
+  replicas: {{ w.replicas }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels: { app: {{ w.name }} }
+  strategy:
+{% if w.name == 'balance-projector' %}
+    type: RollingUpdate
+{% else %}
+    # Singletons: never run two relays/reconcilers side by side during a rollout.
+    type: Recreate
+{% endif %}
+  template:
+    metadata:
+      labels: { app: {{ w.name }}, version: "{{ image_tag }}", app.kubernetes.io/part-of: tally }
+      annotations:
+        app.kubernetes.io/component: worker
+{% set vault_role = w.role %}{% set vault_secret_path = 'database/creds/' ~ w.role %}{% set vault_pre_populate_only = false %}
+{% include 'k8s/_vault.j2' %}
+    spec:
+      serviceAccountName: {{ w.name }}
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 20
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: {{ w.name }}
+          image: {{ image_repo }}:{{ image_tag }}
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/{{ w.name }}"]
+          ports: [{ name: ops, containerPort: 8081 }]
+          envFrom: [{ configMapRef: { name: tally-config } }]
+          env:
+            - { name: APP_VERSION, value: "{{ image_tag }}" }
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+{% include 'k8s/_dbenv.j2' %}
+          readinessProbe:
+            httpGet: { path: /readyz, port: ops }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: ops }
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          resources:
+            requests: { cpu: {{ w.cpu }}, memory: 32Mi }
+            limits: { cpu: {{ w.cpu_limit }}, memory: 128Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+{% endfor %}

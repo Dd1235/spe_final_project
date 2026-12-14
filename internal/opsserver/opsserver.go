@@ -25,7 +25,7 @@ func Serve(ctx context.Context, addr string, ready func(context.Context) error, 
 		_, _ = w.Write([]byte("ready\n"))
 	})
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go func() {
+	go func() { // #nosec G118 -- shutdown runs after ctx is cancelled, so it needs its own context
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()

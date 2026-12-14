@@ -1,0 +1,47 @@
+{
+  "index_patterns": ["tally-logs-*"],
+  "priority": 200,
+  "template": {
+    "settings": { "number_of_shards": 1, "number_of_replicas": 0, "refresh_interval": "2s" },
+    "mappings": {
+      "dynamic_templates": [
+        { "strings_as_keywords": { "match_mapping_type": "string", "mapping": { "type": "keyword", "ignore_above": 1024 } } }
+      ],
+      "properties": {
+        "@timestamp":           { "type": "date" },
+        "level":                { "type": "keyword" },
+        "msg":                  { "type": "keyword" },
+        "service":              { "type": "keyword" },
+        "app_version":          { "type": "keyword" },
+        "reconciler_version":   { "type": "keyword" },
+        "pod":                  { "type": "keyword" },
+        "track":                { "type": "keyword" },
+        "request_id":           { "type": "keyword" },
+        "payment_id":           { "type": "keyword" },
+        "idempotency_key_hash": { "type": "keyword" },
+        "method":               { "type": "keyword" },
+        "route":                { "type": "keyword" },
+        "status":               { "type": "integer" },
+        "latency_ms":           { "type": "float" },
+        "retried":              { "type": "boolean" },
+        "invariant":            { "type": "keyword" },
+        "violations":           { "type": "long" },
+        "checked":              { "type": "long" },
+        "window_s":             { "type": "integer" },
+        "inflight":             { "type": "long" },
+        "published":            { "type": "long" },
+        "pending":              { "type": "long" },
+        "outbox_lag_ms":        { "type": "long" },
+        "applied":              { "type": "long" },
+        "duplicates_skipped":   { "type": "long" },
+        "rate":                 { "type": "float" },
+        "p50_ms":               { "type": "float" },
+        "p99_ms":               { "type": "float" },
+        "event":                { "type": "keyword" },
+        "error":                { "type": "text" },
+        "err":                  { "type": "text" },
+        "summary":              { "type": "object", "enabled": false }
+      }
+    }
+  }
+}

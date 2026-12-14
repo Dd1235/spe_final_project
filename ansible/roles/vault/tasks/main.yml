@@ -1,0 +1,46 @@
+# Vault in dev mode (in-memory, unsealed) plus the Agent Injector, via the official chart.
+# Dev mode loses its state on restart: re-run `ansible-playbook site.yml --tags vault,datastores`.
+- name: Add the HashiCorp Helm repository
+  kubernetes.core.helm_repository:
+    name: hashicorp
+    repo_url: https://helm.releases.hashicorp.com
+
+- name: Install Vault (dev mode) with the Agent Injector
+  kubernetes.core.helm:
+    kube_context: "{{ kube_context }}"
+    name: vault
+    chart_ref: hashicorp/vault
+    chart_version: "{{ vault_chart_version }}"
+    release_namespace: "{{ vault_namespace }}"
+    create_namespace: true
+    update_repo_cache: true
+    wait: true
+    values:
+      server:
+        dev:
+          enabled: true
+          devRootToken: "{{ vault_root_token }}"
+        resources:
+          requests: { cpu: 50m, memory: 96Mi }
+          limits: { cpu: 500m, memory: 256Mi }
+        dataStorage: { enabled: false }
+      injector:
+        enabled: true
+        resources:
+          requests: { cpu: 20m, memory: 32Mi }
+          limits: { cpu: 200m, memory: 128Mi }
+
+- name: Wait for vault-0 to be ready
+  kubernetes.core.k8s_info:
+    context: "{{ kube_context }}"
+    kind: Pod
+    name: vault-0
+    namespace: "{{ vault_namespace }}"
+    wait: true
+    wait_condition: { type: Ready, status: "True" }
+    wait_timeout: 300
+
+- name: Configure Kubernetes auth, KV secrets, policies and roles
+  ansible.builtin.include_tasks: run_script.yml
+  vars:
+    vault_script: configure.sh.j2

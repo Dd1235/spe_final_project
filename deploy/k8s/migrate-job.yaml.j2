@@ -1,0 +1,36 @@
+# Runs before every rollout. Migrations must be backward compatible (expand, then contract in a
+# later release) because the old pods keep serving while the canary runs.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate-{{ image_tag | lower | regex_replace('[^a-z0-9-]', '-') }}
+  namespace: {{ k8s_namespace }}
+  labels: { app: migrate, version: "{{ image_tag }}" }
+spec:
+  backoffLimit: 4
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels: { app: migrate, app.kubernetes.io/part-of: tally }
+      annotations:
+        app.kubernetes.io/component: migration
+{% set vault_role = 'migrate' %}{% set vault_secret_path = 'secret/data/tally/postgres-admin' %}{% set vault_pre_populate_only = true %}
+{% include 'k8s/_vault.j2' %}
+    spec:
+      serviceAccountName: migrate
+      restartPolicy: OnFailure
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: migrate
+          image: {{ image_repo }}:{{ image_tag }}
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/migrate"]
+          env:
+            - { name: APP_VERSION, value: "{{ image_tag }}" }
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+{% include 'k8s/_dbenv.j2' %}
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 200m, memory: 64Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
