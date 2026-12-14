@@ -49,6 +49,12 @@ type Counters struct {
 	NetErrors  atomic.Int64
 	Replays    atomic.Int64 // duplicate submissions answered as replays (200)
 	DupCreated atomic.Int64 // duplicate submissions that created a second payment (201)
+	// Unknown outcomes: an attempt failed in a way that leaves the client unsure whether the
+	// charge happened (connection cut, timeout, 5xx), and a later attempt with the same key was
+	// accepted. UnknownCommitted counts those where the later answer was a replay (200): the
+	// earlier attempt had in fact committed, and only the idempotency key prevented a second charge.
+	UnknownOutcome   atomic.Int64
+	UnknownCommitted atomic.Int64
 	Skipped    atomic.Int64 // not sent because MaxInflight was reached
 	Audited    atomic.Int64
 	Lost       atomic.Int64 // accepted, but no payment exists
@@ -68,6 +74,8 @@ type Summary struct {
 	Lost       int64            `json:"lost"`
 	Duplicated int64            `json:"duplicated"`
 	DupCreated int64            `json:"dup_created"`
+	Unknown    int64            `json:"unknown_outcome"`
+	UnknownHit int64            `json:"unknown_committed"`
 	Replays    int64            `json:"replays"`
 	Audited    int64            `json:"audited"`
 	HTTP5xx    int64            `json:"http_5xx"`
@@ -193,13 +201,20 @@ func (r *Runner) oneCharge(ctx context.Context, i int) {
 	body := r.randomCharge()
 	r.C.Keys.Add(1)
 
-	accepted := false
+	accepted, unsure := false, false
 	for attempt := 1; attempt <= r.Opt.MaxAttempts; attempt++ {
 		code, err := r.post(ctx, key, body, attempt == 1)
 		if err == nil && code >= 200 && code < 300 {
 			accepted = true
+			if unsure {
+				r.C.UnknownOutcome.Add(1)
+				if code == http.StatusOK {
+					r.C.UnknownCommitted.Add(1)
+				}
+			}
 			break
 		}
+		unsure = unsure || err != nil || code >= 500
 		if err == nil && code >= 400 && code < 500 {
 			break // a client error will not fix itself on retry
 		}
@@ -452,6 +467,7 @@ func (r *Runner) summary(elapsed time.Duration) Summary {
 		RunID: r.Opt.RunID, Label: r.Opt.Label, Rate: r.Opt.Rate, DurationS: elapsed.Seconds(),
 		Keys: r.C.Keys.Load(), Accepted: r.C.Accepted.Load(), Failed: r.C.Failed.Load(),
 		Lost: r.C.Lost.Load(), Duplicated: r.C.Duplicated.Load(), DupCreated: r.C.DupCreated.Load(),
+		Unknown: r.C.UnknownOutcome.Load(), UnknownHit: r.C.UnknownCommitted.Load(),
 		Replays: r.C.Replays.Load(), Audited: r.C.Audited.Load(), HTTP5xx: r.C.HTTP5xx.Load(),
 		NetErrors: r.C.NetErrors.Load(), Skipped: r.C.Skipped.Load(),
 		P50: r.lat.Quantile(0.50), P95: r.lat.Quantile(0.95), P99: r.lat.Quantile(0.99), Max: r.lat.Max(),

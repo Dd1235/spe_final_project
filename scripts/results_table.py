@@ -32,14 +32,14 @@ if e1:
 
 e2 = rows("e2_chaos.csv")
 if e2:
-    out += ["**E2: chaos, one random pod SIGKILLed every 30 s**", "",
-            "| Condition | Minutes | Pods killed | Charges | Lost | Duplicated | Events never projected | Max outbox lag (ms) |",
-            "|---|---|---|---|---|---|---|---|"]
+    out += ["**E2: seeded nemesis, one pod (API, relay, projector, reconciler, Kafka or PostgreSQL) SIGKILLed every 30 s**", "",
+            "| Condition | Seed | Minutes | Pods killed | Charges | Unknown outcomes | ...of which had committed | Lost | Duplicated | Events never projected | Max outbox lag (ms) |",
+            "|---|---|---|---|---|---|---|---|---|---|---|"]
     for c in ("outbox", "direct"):
         r = last(e2, condition=c)
         if r:
             label = "transactional outbox" if c == "outbox" else "ablation: publish to Kafka after commit"
-            out.append(f"| {label} | {r['minutes']} | {r['pods_killed']} | {r['keys']} | {r['lost']} | {r['duplicated']} | {r['events_lost']} | {r['outbox_lag_max_ms']} |")
+            out.append(f"| {label} | {r.get('seed', '')} | {r['minutes']} | {r['pods_killed']} | {r['keys']} | {r.get('unknown_outcome', '')} | {r.get('unknown_committed', '')} | {r['lost']} | {r['duplicated']} | {r['events_lost']} | {r['outbox_lag_max_ms']} |")
     out.append("")
 
 e3 = rows("e3_bug_detection.csv")
@@ -64,6 +64,62 @@ if e3:
         for r in ng:
             out.append(f"| {r['bug']} | {r['minutes']} | {r['rate']} | {r['bug_payments']} | {r['bad_payments']} |")
     out.append("")
+
+e6t = rows("e6_fault_matrix_tests.csv")
+e6c = rows("e6_fault_matrix_canary.csv")
+if e6t:
+    layer_name = {"static": "static checks", "unit": "unit / property tests", "integration": "integration tests", "none": "none"}
+    canary = {}
+    for r in e6c:
+        canary.setdefault(r["fault"], []).append(r)
+    out += ["**E6: seeded-bug benchmark, which layer catches each fault**", "",
+            "| Fault | Caught before deploy by | Canary verdicts | Detection after canary ready (s), median | Payments the canary wrote before rollback (median) | Gate's reason |",
+            "|---|---|---|---|---|---|"]
+    latest = {}
+    for r in e6t:
+        latest[r["fault"]] = r
+    order = sorted(latest.values(), key=lambda r: (r["caught_by"] != "none", r["caught_by"], r["fault"]))
+    for r in order:
+        f = r["fault"]
+        cr = canary.get(f, [])
+        if r["caught_by"] != "none":
+            names = [x for x in r["failing_tests"].split(";") if x]
+            tests = ", ".join(f"`{x}`" for x in names[:2]) + (f" +{len(names) - 2} more" if len(names) > 2 else "")
+            out.append(f"| `{f}` | {layer_name.get(r['caught_by'], r['caught_by'])} ({tests}) | not deployed | | | |")
+            continue
+        if not cr:
+            out.append(f"| `{f}` | none | (not run yet) | | | |")
+            continue
+        rb = [x for x in cr if x["verdict"] == "rollback"]
+        det = statistics.median(float(x["detect_s"]) for x in rb) if rb else None
+        pay = statistics.median(int(x["canary_payments"]) for x in rb) if rb else None
+        why = "; ".join(sorted({x["reasons"].split(";")[0][:60] for x in rb})) if rb else "promoted (missed)"
+        out.append(f"| `{f}` | none | {len(rb)}/{len(cr)} rolled back | {det:.0f} |" if det is not None else f"| `{f}` | none | {len(rb)}/{len(cr)} rolled back | |")
+        out[-1] += f" {pay:.0f} | {why} |" if pay is not None else f" | {why} |"
+    clean = canary.get("clean", [])
+    if clean:
+        fp = sum(x["verdict"] == "rollback" for x in clean)
+        out += ["", f"Clean releases through the same gate: **{fp} of {len(clean)} rolled back** (false positives)."]
+    out.append("")
+
+e7 = rows("e7_remediation.csv")
+if e7:
+    out += ["**E7: the incident loop: canary, rollback, blast radius, repair**", "",
+            "| Fault | Gate verdict | Detected after (s) | Payments by the bad release | Fee adjustments | Duplicates reversed | Customer refunds (Rs) | Net merchant change (Rs) | Plan (s) | Apply (s) | Violations before → after | Reconciler clean after (s) | Re-plan finds |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for r in e7:
+        out.append(f"| `{r['fault']}` | {r['verdict']} | {r['detect_s']} | {r['payments_by_version']} | {r['fee_adjustments']} | {r['duplicate_reversals']} | "
+                   f"{int(r['customer_refunds_minor']) / 100:,.2f} | {int(r['merchant_delta_minor']) / 100:,.2f} | {r['plan_s']} | {r['apply_s']} | "
+                   f"{r['violations_before']} → {r['violations_after']} | {r['clean_after_s']} | {r['replan_findings']} |")
+    out.append("")
+
+e8 = rows("e8_online_migration.csv")
+if e8:
+    r = e8[-1]
+    out += ["**E8: online schema migration under load**", "",
+            "| Live payments rows | Load (req/s) | Migrations | SQL time (ms) | Charges during deploy | Failed | Lost | 5xx | p99 (ms) |",
+            "|---|---|---|---|---|---|---|---|---|",
+            f"| {int(r['payments_rows']):,} | {r['rate']} | {r['applied'].replace(';', ', ')} | {r['migration_sql_ms']} | {r['keys']} | {r['failed']} | {r['lost']} | {r['http_5xx']} | {r['p99_ms']} |", ""]
 
 e4 = rows("e4_hpa_ramp.csv")
 if e4:

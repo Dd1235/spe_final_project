@@ -12,6 +12,19 @@ automatically if it broke an invariant, even when every health check is green. "
 measured: a load generator runs through every deploy and pod kill, and audits every accepted payment
 afterwards for losses and duplicates.
 
+Three things go beyond a typical pipeline:
+
+- **A seeded-bug benchmark for the pipeline itself.** Eleven realistic bugs live behind Go build tags.
+  For each one the benchmark records which layer catches it (static checks, unit and property tests,
+  integration tests, or the canary gate), how quickly, and how many payments the bad release wrote first.
+  Clean releases go through the same gate to measure false rollbacks.
+- **Repairing what a bad release wrote.** After a rollback, `remediate` finds the payments the bad SHA got
+  wrong and posts compensating journal entries (dry run first, then a reviewed apply), the
+  revert-and-repair approach Stripe describes for its ledger. Nothing in the ledger is ever edited.
+- **A seeded nemesis.** Pods, Kafka and PostgreSQL are SIGKILLed on a reproducible schedule under load.
+  Clients whose requests are cut mid-flight cannot know whether they were charged, so they retry with the
+  same key; the audit shows how many of those had in fact committed and that none was charged twice.
+
 | Rubric item | Marks | Where |
 |---|---|---|
 | Working project | 20 | Push → webhook → Jenkins → scans and tests → Docker Hub → Ansible → Kubernetes; refresh shows the change; logs in Kibana |
@@ -62,6 +75,7 @@ Mandatory functionality from the guidelines:
 | `reconciler` | Checks invariants I1–I7 in one repeatable-read snapshot every 10 s and logs one JSON line per invariant per `app_version`. |
 | `loadgen` | Constant-rate (or ramped) charges; ~10% are submitted again with the same key to simulate client retries. At the end it audits every accepted key through the API and reports lost, duplicated and failed payments plus latency percentiles. |
 | `migrate` | Applies the embedded SQL migrations; runs as a Kubernetes Job before each rollout. |
+| `remediate` | Blast-radius report (dry run) and compensating entries for a rolled-back release; runs as a Kubernetes Job with its own least-privilege DB role. |
 
 All binaries ship in one image (`FROM scratch`, static, uid 65532, read-only root filesystem, all
 capabilities dropped), so a build has one tag, one Trivy scan and one push, and every service is tied
@@ -84,15 +98,16 @@ to the same git SHA.
 | ID | Invariant | Catches |
 |---|---|---|
 | I1 | Every journal entry sums to zero; the whole ledger sums to zero | Unbalanced writes |
-| I2 | A succeeded payment has exactly one journal entry, a declined one none | Lost or duplicated ledger writes |
-| I3 | `fee_minor = fees.Compute(amount_minor)` | Fee and rounding bugs that still balance |
+| I2 | A succeeded payment has exactly one charge entry, a declined one none | Lost or duplicated ledger writes |
+| I3 | The fee charged (stored fee plus any correction) equals `fees.Compute(amount_minor)` | Fee and rounding bugs that still balance |
 | I4 | No two succeeded payments share merchant + client key + request body | Idempotency bypass (double charges) |
 | I5 | No outbox row waits more than 60 s | Stuck relay |
 | I6 | Each merchant balance equals the sum of its postings for the events the projector has processed | Projector double-applying or dropping events |
 | I7 | Every payment older than 2 minutes has reached the projector | Events lost anywhere between API and balances |
 
 I1–I4 are attributed to the `app_version` (git SHA) of the pod that wrote the rows, which is how a
-canary's mistakes are told apart from the stable release's. I5–I7 are global.
+canary's mistakes are told apart from the stable release's. I5–I7 are global. Corrections posted by
+`remediate` are journal entries of their own kind, so a repaired payment satisfies I2–I4 and I6 again.
 
 ## CI/CD pipeline
 
@@ -105,8 +120,13 @@ canary's mistakes are told apart from the stable release's. I5–I7 are global.
 5. **Build** the image, **Trivy** scan (fails on fixable CRITICAL)
 6. **Push** to Docker Hub, with credentials read from Vault through an AppRole (falls back to a Jenkins credential)
 7. **Deploy canary** with Ansible: migrations Job, then one canary pod beside the stable pods (≈1/3 of traffic)
-8. **Canary analysis** (`scripts/canary_gate.py`): polls Elasticsearch every 15 s for 3 minutes. It fails on any invariant violation for the canary's SHA (fail fast), on no traffic, or on a worse 5xx rate than stable
-9. **Promote** (rolling update of stable and the workers, canary to 0) or **roll back** (canary to 0, build red). Either way a deploy event is sent to Logstash and appears in Kibana
+8. **Canary analysis** (`scripts/canary_gate.py`): polls Elasticsearch every 15 s for 3 minutes. It fails at once on any
+   invariant violation for the canary's SHA, and on no traffic. It also compares the canary with the stable pods over
+   the same window and the same traffic, in the spirit of Netflix's Kayenta: a 5xx rate more than 1 point higher, or a
+   p99 latency above max(2 × stable, stable + 15 ms), fails it. Comparing against a live baseline rather than a fixed
+   threshold means a busy node or a slow database moves both sides together instead of failing a good release.
+9. **Promote** (rolling update of stable and the workers, canary to 0) or **roll back** (canary to 0, build red, and a
+   `remediate` dry run archived with the build). Either way a deploy event is sent to Logstash and appears in Kibana
 
 The two bugs on the `demo/*` branches pass every scan and test, and are caught only at step 8:
 
@@ -115,8 +135,67 @@ The two bugs on the `demo/*` branches pass every scan and test, and are caught o
 - `demo/idempotency-bypass`: idempotency keys are namespaced per API instance. The tests use a single
   instance and pass; in the cluster, a client retry that lands on a different pod charges twice → **I4**.
 
+## Seeded-bug benchmark
+
+`internal/faults` holds eleven bugs, each compiled in only with its build tag (`go build -tags fault_fee_float32`);
+in a normal build every faulty branch is dead code. Each is written the way a reasonable engineer might have written
+the feature:
+
+| Fault | The plausible story |
+|---|---|
+| `fee_float32` | Large-ticket pricing keeps its rate in a `float32` "config" value |
+| `idem_per_instance` | Idempotency keys namespaced per API pod "to reduce index contention" |
+| `n_plus_one` | A merchant velocity check queries each of the last 30 minutes separately |
+| `aml_missing_table` | A new AML screen for approved charges over Rs 4,000 reads a table whose migration did not ship |
+| `outbox_after_commit` | The outbox row is written after the commit "to keep the main transaction short" |
+| `fee_truncate` | Fee rounding changed from half-up to truncation |
+| `projector_no_dedupe` | The projector adds to the balance even for an event it has already processed |
+| `sign_flip` | The merchant posting is written with the wrong sign |
+| `key_reuse_unchecked` | The replay path skips the request-hash comparison |
+| `decline_posts_ledger` | Declined charges still write a journal entry |
+| `replay_reposts_entry` | Replays re-post the journal entry to "self-heal" missing ones |
+
+`scripts/experiments/e6_fault_matrix_tests.sh` runs the pipeline's pre-deploy layers against each fault in order and
+records the first one that fails. `e6_fault_matrix_canary.sh` then deploys every fault that got through as a canary,
+three times each under load, along with clean releases, and records the gate's verdict. Each canary run gets its own
+image tag, hence its own `app_version`, so no run can see another's evidence. The results are in [Results](#results).
+
+The faults were chosen to span the layers, so the split between layers says more about the faults than about the
+tests. What the benchmark does show is that each layer catches what it is built to catch, that the gate catches the
+classes that tests structurally cannot (behaviour across several pods, latency, a schema that differs from the test
+database), and how many payments a bad release writes before the gate stops it.
+
+## Repairing a bad release
+
+A rollback stops the damage but does not undo it. `cmd/remediate` does that, in two steps:
+
+```bash
+cd ansible
+ansible-playbook remediate.yml -e bad_version=<sha>             # dry run: blast radius, nothing written
+ansible-playbook remediate.yml -e bad_version=<sha> -e remediate_apply=true \
+    -e remediate_reason="INC-42, approved by <name>"            # post the corrections
+```
+
+- It always runs the **stable** image (the fixed code), never the bad one.
+- **Wrong fees** get a fee adjustment: an entry moving the difference between the merchant and `platform:fees`.
+  **Duplicate charges** (several succeeded payments for one merchant, client key and request body, at least one written
+  by the bad release) keep the earliest and fully reverse the rest, refunding the customer.
+- The ledger is append-only. Every correction is a new journal entry of kind `correction`, recorded in `corrections`
+  with the reason, and published through the outbox as `payment.corrected`, so the projected merchant balances follow.
+- `corrections` has `UNIQUE (payment_id, kind)`, so applying the same plan twice corrects nothing twice (tested).
+- The remediator logs in through Vault as its own group role, `tally_remediator`, which can insert ledger rows but
+  cannot update or delete anything.
+
+These are the two kinds of damage the benchmark showed can reach production data. The other faults are stopped before
+deploy, or (latency, 5xx) write nothing wrong.
+
 ## Kubernetes, Ansible and Vault
 
+- **Online migrations:** `migrations/0003` and `0004` show the pattern. A column with a constant default is a catalog
+  change, not a rewrite; a `CHECK` is added `NOT VALID` and validated separately under a lock that lets writes continue;
+  the index is built `CONCURRENTLY`; `lock_timeout` makes the migration give up rather than queue every write behind
+  it. Files whose first line is `-- tally:no-transaction` run statement by statement outside a transaction, which
+  `CREATE INDEX CONCURRENTLY` requires.
 - **Zero-downtime rollout:** `maxUnavailable: 0`, `maxSurge: 1`, readiness on `/readyz` (DB ping, fails while draining),
   `preStop` sleep 5 s, `http.Server.Shutdown` on SIGTERM, `terminationGracePeriodSeconds: 30`, PDB `minAvailable: 1`.
 - **HPA:** `ContainerResource` CPU 60% on the app container (the Vault sidecar does not dilute it), 2–5 replicas.
@@ -126,7 +205,7 @@ The two bugs on the `demo/*` branches pass every scan and test, and are caught o
   encrypted with `ansible-vault`; the password file lives outside the repo (`~/.tally/vault_pass`).
 - **Vault** (Helm chart, dev mode): Kubernetes auth with one role and policy per service account; the **database secrets
   engine** issues Postgres logins with a 1 h TTL, each a member of one least-privilege group role
-  (`tally_api`, `tally_relay`, `tally_projector`, `tally_reconciler`). The Agent Injector renders them to
+  (`tally_api`, `tally_relay`, `tally_projector`, `tally_reconciler`, `tally_remediator`). The Agent Injector renders them to
   `/vault/secrets/db.json`; the app reads that file for every new connection and recycles connections every 10 minutes,
   so rotated credentials are picked up without restarts. Postgres itself gets its admin password from Vault KV.
   No password appears in any manifest, ConfigMap or Secret.
@@ -162,7 +241,7 @@ docker compose run --rm loadgen -rate 100 -duration 1m
 
 ```bash
 go test -race ./...                              # unit + property tests (integration tests skip)
-docker run -d --name tally-test-pg -e POSTGRES_PASSWORD=test -p 55432:5432 postgres:16-alpine
+docker run -d --name tally-test-pg -e POSTGRES_PASSWORD=test -p 55432:5432 postgres:18-alpine
 TALLY_TEST_DATABASE_URL='postgres://postgres:test@localhost:55432/postgres?sslmode=disable' go test -race ./...
 ```
 
@@ -185,12 +264,12 @@ Jenkins setup and the webhook: [docs/JENKINS.md](docs/JENKINS.md). Evaluation wa
 ## Repository layout
 
 ```
-cmd/{payments-api,outbox-relay,balance-projector,reconciler,loadgen,migrate}/
-internal/{fees,ledger,idempotency,payments,outbox,projector,reconciler,httpapi,events,store,loadgen,...}/
+cmd/{payments-api,outbox-relay,balance-projector,reconciler,loadgen,migrate,remediate}/
+internal/{fees,ledger,idempotency,payments,outbox,projector,reconciler,remediation,faults,httpapi,events,store,loadgen,...}/
 migrations/                 SQL schema and least-privilege roles (embedded in the binaries)
 web/templates/              status page
 deploy/k8s/                 Jinja-templated manifests rendered by Ansible
-ansible/                    site.yml, deploy.yml, loadgen.yml, roles/, encrypted secrets
+ansible/                    site.yml, deploy.yml, loadgen.yml, remediate.yml, roles/, encrypted secrets
 elk/                        docker-compose, Logstash pipeline, index template, Kibana dashboard
 jenkins/Jenkinsfile
 scripts/                    canary gate, deploy events, Vault helpers, Kibana generator, experiments/
@@ -212,3 +291,26 @@ Dockerfile, docker-compose.yml
 - **Migrations must be backward compatible** (expand, then contract in a later release), because the stable pods keep
   serving while the canary runs against the migrated schema.
 - Vault runs in **dev mode** (in memory) for the demo; `site.yml` re-creates its configuration after a restart.
+
+## Prior art
+
+The design follows published practice; these are the sources worth reading alongside the code.
+
+- Stripe, [Ledger: Stripe's system for tracking and validating money movement](https://stripe.dev/blog/ledger-stripe-system-for-tracking-and-validating-money-movement):
+  an immutable double-entry ledger checked by data-quality invariants, and repair by compensating entries.
+- Stripe, [Designing robust and predictable APIs with idempotency](https://stripe.com/blog/idempotency), and Brandur Leach,
+  [Implementing Stripe-like idempotency keys in Postgres](https://brandur.org/idempotency-keys): keys, request
+  fingerprints, retries after unknown outcomes.
+- Brandur Leach, [Transactionally staged job drains in Postgres](https://brandur.org/job-drain), and
+  [microservices.io: Transactional outbox](https://microservices.io/patterns/data/transactional-outbox.html).
+- Stripe, [Canonical log lines](https://stripe.com/blog/canonical-log-lines): one structured line per request,
+  which is what makes per-SHA attribution in Elasticsearch possible.
+- Stripe, [Online migrations at scale](https://stripe.com/blog/online-migrations), and the PostgreSQL documentation
+  on `ALTER TABLE … NOT VALID` and `CREATE INDEX CONCURRENTLY`.
+- Square, [Books: an immutable double-entry accounting database service](https://developer.squareup.com/blog/books-an-immutable-double-entry-accounting-database-service/).
+- Airbnb, [Avoiding double payments in a distributed payments system](https://medium.com/airbnb-engineering/avoiding-double-payments-in-a-distributed-payments-system-2981f6b070bb).
+- Netflix and Google, [Kayenta / Spinnaker canary analysis](https://spinnaker.io/docs/guides/user/canary/): judging a
+  canary against a baseline that receives the same traffic.
+- Kyle Kingsbury, the [Jepsen](https://jepsen.io/analyses) analyses, and TigerBeetle's
+  [VOPR](https://docs.tigerbeetle.com/about/vopr): fault injection with a checker that judges the history afterwards,
+  and seeds that make a failing schedule reproducible. Tally's nemesis is a much lighter version of the same idea.

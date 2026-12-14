@@ -2,9 +2,9 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ remediate_job_name }}
+  name: {{ remediate_job_name | default('remediate') }}
   namespace: {{ k8s_namespace }}
-  labels: { app: remediate, bad-version: "{{ bad_version | lower | regex_replace('[^a-z0-9.-]', '-') }}" }
+  labels: { app: remediate, bad-version: "{{ bad_version | default("none") | lower | regex_replace('[^a-z0-9.-]', '-') }}" }
 spec:
   backoffLimit: 0
   ttlSecondsAfterFinished: 3600
@@ -22,7 +22,7 @@ spec:
         - name: remediate
           image: {{ image_repo }}:{{ image_tag }}
           imagePullPolicy: IfNotPresent
-          command: ["/usr/local/bin/remediate", "-version", "{{ bad_version }}"{% if remediate_apply | bool %}, "-apply", "-reason", {{ remediate_reason | to_json }}{% endif %}]
+          command: ["/usr/local/bin/remediate", "-version", "{{ bad_version | default("") }}"{% if remediate_apply | default(false) | bool %}, "-apply", "-reason", {{ remediate_reason | to_json }}{% endif %}]
           env:
             - { name: APP_VERSION, value: "{{ image_tag }}" }
             - name: POD_NAME

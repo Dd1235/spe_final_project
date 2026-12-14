@@ -3,6 +3,8 @@
 package main
 
 import (
+	"time"
+
 	"github.com/Dd1235/spe_final_project/internal/app"
 	"github.com/Dd1235/spe_final_project/internal/store"
 	"github.com/Dd1235/spe_final_project/migrations"
@@ -13,9 +15,11 @@ func main() {
 	defer env.Stop()
 	pool := env.OpenDB(1)
 	defer pool.Close()
+	start := time.Now()
 	applied, err := store.Migrate(env.Ctx, pool, migrations.FS)
 	if err != nil {
 		env.Fatal("migrate", err)
 	}
-	env.Log.Info("migrations complete", "applied", applied, "count", len(applied))
+	env.Log.Info("migrations complete", "applied", applied, "count", len(applied),
+		"duration_ms", time.Since(start).Milliseconds())
 }

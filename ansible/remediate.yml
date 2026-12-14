@@ -10,7 +10,7 @@
   vars:
     remediate_apply: false
     remediate_reason: ""
-    remediate_job_name: "remediate-{{ 'apply' if remediate_apply | bool else 'plan' }}-{{ bad_version | lower | regex_replace('[^a-z0-9-]', '-') | truncate(30, True, '') }}"
+    remediate_job_name: "{{ ('remediate-' ~ ('apply' if remediate_apply | bool else 'plan') ~ '-' ~ (bad_version | lower | regex_replace('[^a-z0-9-]', '-')))[:52] | regex_replace('-+$', '') }}"
   tasks:
     - name: Check the arguments
       ansible.builtin.assert:
