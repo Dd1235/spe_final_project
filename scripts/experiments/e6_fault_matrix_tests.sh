@@ -12,7 +12,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd); cd "$ROOT"
 OUT=$ROOT/results/e6_fault_matrix_tests.csv
 PORT=55439
 docker rm -f tally-e6-pg >/dev/null 2>&1
-docker run -d --name tally-e6-pg -e POSTGRES_PASSWORD=e6 -p 127.0.0.1:$PORT:5432 postgres:18-alpine >/dev/null
+docker run -d --name tally-e6-pg -e POSTGRES_PASSWORD=e6 -p 127.0.0.1:$PORT:5432 postgres:16-alpine >/dev/null
 trap 'docker rm -f tally-e6-pg >/dev/null 2>&1' EXIT
 until docker exec tally-e6-pg pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done; sleep 2
 DB="postgres://postgres:e6@127.0.0.1:$PORT/postgres?sslmode=disable"

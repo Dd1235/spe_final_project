@@ -241,7 +241,7 @@ docker compose run --rm loadgen -rate 100 -duration 1m
 
 ```bash
 go test -race ./...                              # unit + property tests (integration tests skip)
-docker run -d --name tally-test-pg -e POSTGRES_PASSWORD=test -p 55432:5432 postgres:18-alpine
+docker run -d --name tally-test-pg -e POSTGRES_PASSWORD=test -p 55432:5432 postgres:16-alpine
 TALLY_TEST_DATABASE_URL='postgres://postgres:test@localhost:55432/postgres?sslmode=disable' go test -race ./...
 ```
 
