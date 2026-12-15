@@ -16,10 +16,11 @@ trace="$RESULTS/e4_replicas_${COND}_$(date +%Y%m%d%H%M%S).csv"
 echo "elapsed_s,replicas,ready" > "$trace"
 t0=$(date +%s); first_scale=""
 while [[ "$(k get job e4 -o jsonpath='{.status.active}')" == 1 ]]; do
-  read -r want ready < <(k get deploy payments-api -o jsonpath='{.spec.replicas} {.status.readyReplicas}')
+  # jsonpath prints no trailing newline, and read returns 1 without one; set -e would end the run.
+  read -r want ready < <(k get deploy payments-api -o jsonpath='{.spec.replicas} {.status.readyReplicas}'; echo)
   el=$(( $(date +%s) - t0 ))
   echo "$el,$want,${ready:-0}" >> "$trace"
-  [[ -z $first_scale && $want -gt 2 ]] && first_scale=$el
+  if [[ -z $first_scale && $want -gt 2 ]]; then first_scale=$el; fi
   sleep 5
 done
 s=$(wait_loadgen e4)
