@@ -50,7 +50,7 @@ func main() {
 		shown = shown[:*sample]
 	}
 	env.Log.Info(msg, "bad_version", rep.BadVersion, "payments_by_version", rep.PaymentsByVersion,
-		"fee_adjustments", rep.FeeAdjustments, "duplicate_reversals", rep.DuplicateReversals,
+		"fee_adjustments", rep.FeeAdjustments, "duplicate_reversals", rep.DuplicateReversals, "hold_releases", rep.HoldReleases,
 		"merchant_delta_minor", rep.MerchantDeltaMinor, "customer_refunds_minor", rep.CustomerRefunds,
 		"already_corrected", rep.AlreadyCorrected, "applied", rep.Applied, "skipped", rep.Skipped,
 		"sample", shown)

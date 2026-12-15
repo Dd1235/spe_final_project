@@ -15,6 +15,12 @@ const (
 	TypeDeclined  = "payment.declined"
 	// TypeCorrected carries a compensating entry; MerchantAmountMinor is the change to the balance.
 	TypeCorrected = "payment.corrected"
+
+	// Two-step payments. Only a capture moves money to the merchant.
+	TypeAuthorized = "payment.authorized"
+	TypeCaptured   = "payment.captured"
+	TypeVoided     = "payment.voided"  // released by the merchant
+	TypeExpired    = "payment.expired" // released because the hold timed out
 )
 
 // PaymentEvent is the payload stored in the outbox and published to payments.events.

@@ -6,8 +6,9 @@
 // Plan only reads (the dry run a person reviews); Apply posts what Plan found. Apply is idempotent:
 // corrections has UNIQUE (payment_id, kind), so re-running a remediation corrects nothing twice.
 //
-// It handles the two kinds of damage the seeded-bug benchmark showed can get past the tests and
-// reach production data: a wrong fee, and a duplicate charge for one idempotency key.
+// It handles the kinds of damage the seeded-bug benchmark showed can get past the tests and reach
+// production data: a wrong fee, a duplicate charge for one idempotency key, and money a capture
+// left behind in the clearing account.
 package remediation
 
 import (
@@ -29,6 +30,7 @@ import (
 const (
 	KindFeeAdjustment     = "fee_adjustment"
 	KindDuplicateReversal = "duplicate_reversal"
+	KindHoldRelease       = "hold_release"
 
 	// Version is the app_version stamped on correction events.
 	Version = "remediation"
@@ -66,6 +68,7 @@ type Report struct {
 	PaymentsByVersion  int64     `json:"payments_by_version"`
 	FeeAdjustments     int       `json:"fee_adjustments"`
 	DuplicateReversals int       `json:"duplicate_reversals"`
+	HoldReleases       int       `json:"hold_releases"`
 	AlreadyCorrected   int64     `json:"already_corrected"`
 	MerchantDeltaMinor int64     `json:"merchant_delta_minor"` // net change to merchant balances
 	CustomerRefunds    int64     `json:"customer_refunds_minor"`
@@ -91,20 +94,20 @@ func Plan(ctx context.Context, pool *pgxpool.Pool, badVersion string) (Report, e
 	}
 
 	// Duplicates first: a charge that will be reversed in full needs no fee adjustment.
-	// A group is every succeeded charge for one merchant, client key and request body that
-	// involves the bad release. The earliest stands; the rest are reversed, whichever release
+	// A group is every charge or capture for one merchant, client key and request body that
+	// involves the bad release (a capture is undone like a charge of the captured amount). The earliest stands; the rest are reversed, whichever release
 	// wrote them, because the bad release is what let them through.
 	rows, err := tx.Query(ctx, `
 		WITH groups AS (
 			SELECT merchant_id, client_key, request_hash FROM payments
-			WHERE app_version = $1 AND status = 'succeeded'),
+			WHERE app_version = $1 AND status IN ('succeeded', 'captured')),
 		members AS (
-			SELECT p.id, p.app_version, p.customer_id, p.merchant_id, p.amount_minor, p.fee_minor,
+			SELECT p.id, p.app_version, p.customer_id, p.merchant_id, COALESCE(p.captured_minor, p.amount_minor) AS amount_minor, p.fee_minor,
 			       COALESCE((SELECT sum(fee_delta_minor) FROM corrections c WHERE c.payment_id = p.id), 0) AS fee_delta,
 			       first_value(p.id) OVER w AS kept,
 			       row_number() OVER w AS rn
 			FROM payments p JOIN (SELECT DISTINCT * FROM groups) g USING (merchant_id, client_key, request_hash)
-			WHERE p.status = 'succeeded'
+			WHERE p.status IN ('succeeded', 'captured')
 			WINDOW w AS (PARTITION BY p.merchant_id, p.client_key, p.request_hash ORDER BY p.created_at, p.id))
 		SELECT id, app_version, customer_id, merchant_id, amount_minor, fee_minor, fee_delta, kept FROM members m
 		WHERE rn > 1 AND NOT EXISTS (
@@ -138,13 +141,14 @@ func Plan(ctx context.Context, pool *pgxpool.Pool, badVersion string) (Report, e
 		return rep, err
 	}
 
-	// Fees: the fee charged (stored fee plus earlier adjustments) against fees.Compute. Charges
+	// Fees: the fee charged (stored fee plus earlier adjustments) against fees.Compute. A charge
+	// belongs to the release that wrote it, a capture to the release that captured it. Charges
 	// reversed in full, in this plan or an earlier run, need no adjustment.
 	rows, err = tx.Query(ctx, `
-		SELECT p.id, p.customer_id, p.merchant_id, p.amount_minor, p.fee_minor,
+		SELECT p.id, p.customer_id, p.merchant_id, COALESCE(p.captured_minor, p.amount_minor), p.fee_minor,
 		       COALESCE((SELECT sum(fee_delta_minor) FROM corrections c WHERE c.payment_id = p.id), 0)
 		FROM payments p
-		WHERE p.app_version = $1 AND p.status = 'succeeded'
+		WHERE ((p.status = 'succeeded' AND p.app_version = $1) OR (p.status = 'captured' AND p.settled_version = $1))
 		  AND NOT EXISTS (SELECT 1 FROM corrections c WHERE c.payment_id = p.id AND c.kind = 'duplicate_reversal')
 		ORDER BY p.id`, badVersion)
 	if err != nil {
@@ -173,6 +177,39 @@ func Plan(ctx context.Context, pool *pgxpool.Pool, badVersion string) (Report, e
 	if err := rows.Err(); err != nil {
 		return rep, err
 	}
+	rows.Close()
+
+	// Holds: a payment the bad release captured, voided or expired must leave nothing in the
+	// clearing account. Whatever it left there goes back to the customer.
+	rows, err = tx.Query(ctx, `
+		SELECT p.id, p.app_version, p.customer_id, p.merchant_id, p.amount_minor, h.held
+		FROM payments p
+		CROSS JOIN LATERAL (
+			SELECT COALESCE(sum(po.amount_minor), 0) AS held
+			FROM journal_entries je JOIN postings po ON po.entry_id = je.id
+			WHERE je.payment_id = p.id AND po.account_id = $2) h
+		WHERE p.settled_version = $1 AND p.status IN ('captured', 'voided', 'expired') AND h.held <> 0
+		  AND NOT EXISTS (SELECT 1 FROM corrections c WHERE c.payment_id = p.id AND c.kind = 'hold_release')
+		ORDER BY p.id`, badVersion, ledger.ClearingAccount)
+	if err != nil {
+		return rep, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		f := Finding{Kind: KindHoldRelease}
+		var held int64
+		if err := rows.Scan(&f.PaymentID, &f.AppVersion, &f.CustomerID, &f.MerchantID, &f.AmountMinor, &held); err != nil {
+			return rep, err
+		}
+		f.Postings = []ledger.Posting{
+			{Account: ledger.ClearingAccount, Amount: -held},
+			{Account: ledger.CustomerPrefix + f.CustomerID, Amount: held},
+		}
+		rep.Findings = append(rep.Findings, f)
+	}
+	if err := rows.Err(); err != nil {
+		return rep, err
+	}
 	for _, f := range rep.Findings {
 		rep.MerchantDeltaMinor += f.MerchantDelta()
 		switch f.Kind {
@@ -181,6 +218,9 @@ func Plan(ctx context.Context, pool *pgxpool.Pool, badVersion string) (Report, e
 		case KindDuplicateReversal:
 			rep.DuplicateReversals++
 			rep.CustomerRefunds += f.AmountMinor
+		case KindHoldRelease:
+			rep.HoldReleases++
+			rep.CustomerRefunds += f.Postings[1].Amount
 		}
 	}
 	return rep, nil

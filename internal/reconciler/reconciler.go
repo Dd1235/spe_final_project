@@ -113,14 +113,23 @@ func (r *Reconciler) Check(ctx context.Context, withI6 bool) ([]Result, error) {
 	}
 	out = append(out, Result{Invariant: "I1", AppVersion: Global, Violations: boolInt(sum != 0), Checked: n})
 
-	// I2: a succeeded payment has exactly one charge entry; a declined one has none. Corrections
-	// (compensating entries from cmd/remediate) are separate entries and not counted here.
+	// I2: every payment has exactly the entries its status implies: a charge has one charge entry,
+	// a decline none, a hold one authorization entry plus one capture or one release once it is
+	// settled. Corrections (compensating entries from cmd/remediate) are not counted here.
 	if err := query("I2", `
 		SELECT p.app_version,
-		       count(*) FILTER (WHERE (p.status = 'succeeded' AND e.n <> 1) OR (p.status = 'declined' AND e.n <> 0)),
+		       count(*) FILTER (WHERE NOT CASE p.status
+		           WHEN 'succeeded'  THEN e.ch = 1 AND e.au + e.ca + e.re = 0
+		           WHEN 'declined'   THEN e.ch + e.au + e.ca + e.re = 0
+		           WHEN 'authorized' THEN e.ch = 0 AND e.au = 1 AND e.ca + e.re = 0
+		           WHEN 'captured'   THEN e.ch = 0 AND e.au = 1 AND e.ca = 1 AND e.re = 0
+		           ELSE                   e.ch = 0 AND e.au = 1 AND e.ca = 0 AND e.re = 1 END),
 		       count(*)
 		FROM payments p
-		CROSS JOIN LATERAL (SELECT count(*) AS n FROM journal_entries WHERE payment_id = p.id AND kind = 'charge') e
+		CROSS JOIN LATERAL (
+			SELECT count(*) FILTER (WHERE kind = 'charge') AS ch, count(*) FILTER (WHERE kind = 'authorization') AS au,
+			       count(*) FILTER (WHERE kind = 'capture') AS ca, count(*) FILTER (WHERE kind = 'release') AS re
+			FROM journal_entries WHERE payment_id = p.id) e
 		WHERE p.created_at > now() - make_interval(secs => $1)
 		GROUP BY p.app_version`); err != nil {
 		return nil, err
@@ -133,12 +142,13 @@ func (r *Reconciler) Check(ctx context.Context, withI6 bool) ([]Result, error) {
 	}
 	add("I3", i3)
 
-	// I4: no two succeeded payments for the same merchant, client key and request body (a
-	// duplicate already reversed by a correction no longer counts).
+	// I4: no two payments that moved or hold money (a charge, a capture, an open hold) for the same
+	// merchant, client key and request body. A duplicate already reversed by a correction no longer
+	// counts, and neither does a duplicate hold once it is voided or has expired.
 	if err := query("I4", `
 		WITH recent AS (
 			SELECT merchant_id, client_key, request_hash, app_version FROM payments
-			WHERE status = 'succeeded' AND created_at > now() - make_interval(secs => $1)
+			WHERE status IN ('succeeded', 'captured', 'authorized') AND created_at > now() - make_interval(secs => $1)
 			  AND NOT EXISTS (SELECT 1 FROM corrections c WHERE c.payment_id = payments.id AND c.kind = 'duplicate_reversal')),
 		dups AS (
 			SELECT merchant_id, client_key, request_hash FROM recent
@@ -148,6 +158,34 @@ func (r *Reconciler) Check(ctx context.Context, withI6 bool) ([]Result, error) {
 		GROUP BY r.app_version`); err != nil {
 		return nil, err
 	}
+
+	// I8: holds drain. Per release that settled them: a captured, voided or expired payment leaves
+	// nothing in the clearing account (its authorization, capture or release and any correction sum
+	// to zero there). Globally: no hold stays open a minute past its expiry, and the clearing
+	// account holds exactly the open authorizations, so money left behind by an older release
+	// keeps showing until it is released.
+	if err := query("I8", `
+		SELECT p.settled_version, count(*) FILTER (WHERE h.held <> 0), count(*)
+		FROM payments p
+		CROSS JOIN LATERAL (
+			SELECT COALESCE(sum(po.amount_minor), 0) AS held
+			FROM journal_entries je JOIN postings po ON po.entry_id = je.id
+			WHERE je.payment_id = p.id AND po.account_id = 'clearing:holds') h
+		WHERE p.status IN ('captured', 'voided', 'expired') AND p.settled_at > now() - make_interval(secs => $1)
+		GROUP BY p.settled_version`); err != nil {
+		return nil, err
+	}
+	var overdue, open, openSum, clearing int64
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE authorized_until < now() - interval '60 seconds'), count(*),
+		       COALESCE(sum(amount_minor), 0)::bigint
+		FROM payments WHERE status = 'authorized'`).Scan(&overdue, &open, &openSum); err != nil {
+		return nil, err
+	}
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(sum(amount_minor), 0)::bigint FROM postings WHERE account_id = 'clearing:holds'`).Scan(&clearing); err != nil {
+		return nil, err
+	}
+	out = append(out, Result{Invariant: "I8", AppVersion: Global, Violations: overdue + boolInt(clearing != openSum), Checked: open})
 
 	// I5: nothing waits in the outbox for more than 60 seconds.
 	var stuck, pending int64
@@ -197,11 +235,14 @@ func (r *Reconciler) Check(ctx context.Context, withI6 bool) ([]Result, error) {
 func (r *Reconciler) checkFees(ctx context.Context, tx pgx.Tx, secs float64) ([]Result, error) {
 	// The fee charged is the stored fee plus any fee adjustment; reversed duplicates are skipped
 	// (their whole charge, fee included, was undone).
-	rows, err := tx.Query(ctx, `SELECT p.app_version, p.amount_minor,
+	// A charge is attributed to the release that wrote it; a capture, which is where the fee is
+	// computed, to the release that captured it. Holds that were not captured carry no fee.
+	rows, err := tx.Query(ctx, `SELECT CASE WHEN p.status = 'captured' THEN p.settled_version ELSE p.app_version END,
+			CASE WHEN p.status IN ('succeeded', 'captured') THEN COALESCE(p.captured_minor, p.amount_minor) ELSE 0 END,
 			p.fee_minor + COALESCE((SELECT sum(fee_delta_minor) FROM corrections c WHERE c.payment_id = p.id), 0),
 			count(*)
 		FROM payments p
-		WHERE p.status = 'succeeded' AND p.created_at > now() - make_interval(secs => $1)
+		WHERE p.status <> 'declined' AND COALESCE(p.settled_at, p.created_at) > now() - make_interval(secs => $1)
 		  AND NOT EXISTS (SELECT 1 FROM corrections c WHERE c.payment_id = p.id AND c.kind = 'duplicate_reversal')
 		GROUP BY 1, 2, 3`, secs)
 	if err != nil {
@@ -221,7 +262,11 @@ func (r *Reconciler) checkFees(ctx context.Context, tx pgx.Tx, secs float64) ([]
 			byVersion[v] = res
 		}
 		res.Checked += n
-		if fee != fees.Compute(amount) {
+		want := int64(0)
+		if amount > 0 {
+			want = fees.Compute(amount)
+		}
+		if fee != want {
 			res.Violations += n
 		}
 	}

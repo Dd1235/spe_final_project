@@ -156,10 +156,17 @@ pipeline {
             when { expression { !params.SKIP_CANARY && env.CANARY_SINCE_MS } }
             steps {
                 script {
+                    // Fail closed: only exit 0 ("promote") promotes. A rollback verdict (1), a usage
+                    // error, a crash or an unreachable Elasticsearch all roll back. No pipe here: in
+                    // `gate | tee file` the shell reports tee's status, which would promote anything.
                     def rc = sh(returnStatus: true, script: '''
                         scripts/canary_gate.py --es "$ES_URL" --version "$SHA" --since-ms "$CANARY_SINCE_MS" \
-                            --window "$CANARY_WINDOW" | tee canary-verdict.txt
+                            --window "${CANARY_WINDOW:-180}" > canary-verdict.txt 2>&1
+                        rc=$?
+                        cat canary-verdict.txt
+                        exit $rc
                     ''')
+                    echo "canary gate exit status: ${rc}"
                     env.CANARY_PASSED = (rc == 0) ? 'true' : 'false'
                 }
             }
@@ -170,7 +177,8 @@ pipeline {
             steps {
                 dir('ansible') { sh 'ansible-playbook deploy.yml -e track=abort' }
                 sh '''
-                    reason=$(tail -1 canary-verdict.txt | python3 -c 'import json,sys; print("; ".join(json.load(sys.stdin)["reasons"]))')
+                    reason=$(tail -1 canary-verdict.txt | python3 -c 'import json,sys; print("; ".join(json.load(sys.stdin)["reasons"]))' 2>/dev/null \
+                             || echo "canary gate did not return a verdict")
                     scripts/post_event.sh rollback "$SHA" "reason=$reason"
                 '''
                 // Blast radius: what did the canary write, and what would repairing it take? A dry

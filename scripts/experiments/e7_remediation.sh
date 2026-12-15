@@ -60,7 +60,7 @@ p, a, rp = (json.loads(x) for x in sys.argv[2:5])
 t0, t1, t2 = map(float, sys.argv[5:8])
 print(",".join(str(x) for x in [gate[0], gate[1], p["payments_by_version"], p["fee_adjustments"], p["duplicate_reversals"],
       p["merchant_delta_minor"], p["customer_refunds_minor"], round(t1 - t0, 1), round(t2 - t1, 1), a["applied"]]))
-print(rp["fee_adjustments"] + rp["duplicate_reversals"])
+print(rp["fee_adjustments"] + rp["duplicate_reversals"] + rp.get("hold_releases", 0))
 PY
 )
   main=$(head -1 <<<"$row"); replan_n=$(tail -1 <<<"$row")
