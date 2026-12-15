@@ -8,9 +8,12 @@
 # Needs VAULT_ROLE_ID and VAULT_SECRET_ID in the environment, cosign and syft on PATH, and push
 # access to the registry (the signature and attestation are stored next to the image).
 #
-# Signatures are not uploaded to the public Rekor transparency log: the key is private to this
-# deployment and the cluster verifies against its public key (Kyverno, ignoreTlog). They use
-# cosign's classic .sig/.att tags, which Kyverno's verifyImages reads.
+# Nothing is uploaded to the public Rekor transparency log: the key is private to this deployment
+# and the cluster verifies against its public key (Kyverno, insecureIgnoreTlog). The signature uses
+# cosign's classic .sig tag; the SBOM attestation is a Sigstore bundle attached through the OCI
+# referrers API (cosign/signing-config.json lists no transparency log or timestamp services).
+# Kyverno looks attestations up through referrers on registries that support them, as Docker Hub
+# does, so a classic .att tag is not found there.
 set -euo pipefail
 : "${VAULT_ROLE_ID:?}" "${VAULT_SECRET_ID:?}"
 ref=${1:?usage: sign_image.sh <repo@sha256:digest> [sbom.json]}
@@ -33,12 +36,13 @@ trap 'curl -fsS -m 5 -XPOST -H "X-Vault-Token: $VAULT_TOKEN" "$VAULT_ADDR/v1/aut
 
 key=hashivault://tally-cosign
 legacy=(--new-bundle-format=false --use-signing-config=false --tlog-upload=false)
+bundle=(--signing-config "$(dirname "$0")/../cosign/signing-config.json")
 extra=()
 [[ ${COSIGN_INSECURE_REGISTRY:-} == 1 ]] && extra+=(--allow-insecure-registry)
 
 cosign sign --key "$key" "${legacy[@]}" ${extra[@]+"${extra[@]}"} -y "$ref" 2>&1 | grep -v 'has been deprecated'
 syft scan "registry:$ref" -q -o "spdx-json=$sbom" 2>/dev/null || syft scan "$ref" -q -o "spdx-json=$sbom"
-cosign attest --key "$key" "${legacy[@]}" ${extra[@]+"${extra[@]}"} --type spdxjson --predicate "$sbom" -y "$ref" 2>&1 \
+cosign attest --key "$key" "${bundle[@]}" ${extra[@]+"${extra[@]}"} --type spdxjson --predicate "$sbom" -y "$ref" 2>&1 \
   | grep -v 'has been deprecated'
 packages=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("packages", [])))' "$sbom")
 echo "signed $ref with $key and attested an SPDX SBOM ($packages packages)"
