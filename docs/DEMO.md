@@ -27,6 +27,17 @@ old one because of the chart's anti-affinity, so delete the pod instead:
 kubectl --context tally -n vault delete pod -l app.kubernetes.io/name=vault-agent-injector
 ```
 
+**Expired database credentials.** If the laptop sleeps for longer than the one-hour database lease, the VM is
+frozen with it: Vault Agent's renewal timers (monotonic clock) have not fired when the VM resumes, but PostgreSQL
+expires the role by wall-clock time. Services then log `password authentication failed`, the reconciler stops
+reporting, and the pipeline's preflight (`scripts/preflight.sh`) refuses to deploy a canary rather than let the gate
+roll it back for lack of evidence (which is what builds #8 and #9 did before the preflight existed). New pods get new
+leases:
+
+```bash
+kubectl --context tally -n tally rollout restart deploy/payments-api deploy/outbox-relay deploy/balance-projector deploy/reconciler
+```
+
 ## 1. The running system (1 min)
 
 - Status page: version (git SHA), pod name, the last 20 payments, merchant balances. Refresh a few times: the pod

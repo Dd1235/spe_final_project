@@ -163,6 +163,7 @@ pipeline {
         stage('Deploy canary') {
             when { expression { !params.SKIP_CANARY && hasStable() } }
             steps {
+                sh 'scripts/preflight.sh'
                 script { env.CANARY_SINCE_MS = sh(script: 'python3 -c "import time; print(int(time.time()*1000))"', returnStdout: true).trim() }
                 ensureTraffic()
                 dir('ansible') {
