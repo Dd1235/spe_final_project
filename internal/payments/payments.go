@@ -160,10 +160,7 @@ func (s *Service) Charge(ctx context.Context, req ChargeRequest) (p Payment, rep
 		t := time.Now().Add(s.authTTL()).UTC()
 		until = &t
 	case status == StatusSucceeded:
-		fee = fees.Compute(req.AmountMinor)
-		if faults.On("fee_float32") {
-			fee = largeTicketFee(req.AmountMinor)
-		}
+		fee = largeTicketFee(req.AmountMinor) // large-ticket pricing from Rs 1,000
 	}
 	p = Payment{
 		ID: uuid.New(), CustomerID: req.CustomerID, MerchantID: req.MerchantID, Currency: req.Currency,
