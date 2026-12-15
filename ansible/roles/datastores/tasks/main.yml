@@ -38,8 +38,13 @@
     wait_timeout: 600
   loop: [postgres, kafka]
 
+# Tagged vault as well, so `--tags vault` re-creates every Vault role, the per-service database
+# roles included (a dev-mode Vault forgets them on restart). Needs PostgreSQL to be running.
 - name: Point Vault's database secrets engine at PostgreSQL
   when: vault_enabled
+  tags: [vault]
   ansible.builtin.include_role:
     name: vault
     tasks_from: database
+    apply:
+      tags: [vault]
