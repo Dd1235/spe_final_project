@@ -27,4 +27,4 @@ maxr=$(awk -F, 'NR>1 && $2>m {m=$2} END {print m+0}' "$trace")
 csv_row "$RESULTS/e4_hpa_ramp.csv" "date,git_sha,condition,from_rate,to_rate,ramp,first_scale_out_s,max_replicas,$SUMMARY_HEADER" \
   "$(date -u +%FT%TZ),$IMAGE_TAG,$COND,$FROM,$TO,$RAMP,${first_scale:-none},$maxr,$(summary_fields "$s")"
 log "E4 $COND: first scale-out ${first_scale:-none}s, max replicas $maxr, $(summary_fields "$s")"
-[[ $COND == fixed ]] && deploy_stable   # puts the HPA back
+if [[ $COND == fixed ]]; then deploy_stable; fi   # puts the HPA back

@@ -35,4 +35,4 @@ unknown=$(python3 -c 'import json,sys; s=json.loads(sys.argv[1]); print("%s,%s" 
 csv_row "$RESULTS/e2_chaos.csv" "date,git_sha,condition,seed,minutes,rate,pods_killed,victims,events_lost,outbox_lag_max_ms,unknown_outcome,unknown_committed,$SUMMARY_HEADER" \
   "$(date -u +%FT%TZ),$IMAGE_TAG,$COND,$SEED,$MIN,$RATE,$kills,\"${hit# }\",$unprojected,$lag,$unknown,$(summary_fields "$s")"
 log "E2 $COND: kills=$kills events_lost=$unprojected outbox_lag_max=${lag}ms $(summary_fields "$s")"
-[[ $abl == true ]] && deploy_stable
+if [[ $abl == true ]]; then deploy_stable; fi
