@@ -13,6 +13,12 @@ metadata:
 spec:
   validationActions: [{{ action }}]
   failurePolicy: Fail
+  # Check pods only. Autogen would also rewrite the image of Deployment and Job templates to a digest
+  # on every update, and a Job's template is immutable: Jobs created before the policy could then
+  # never be deleted (the garbage collector's finalizer update is refused).
+  autogen:
+    podControllers:
+      controllers: []
   webhookConfiguration:
     timeoutSeconds: 30
   evaluation:
@@ -25,6 +31,15 @@ spec:
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
         resources: [pods]
+  # Only pod creation and updates that change an image. Other updates (the Job controller removing
+  # its finalizer, label changes) must not be refused because an older pod predates the policy.
+  matchConditions:
+    - name: create-or-image-change
+      expression: >-
+        request.operation == 'CREATE' ||
+        object.spec.containers.map(c, c.image) != oldObject.spec.containers.map(c, c.image) ||
+        (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : []) !=
+        (has(oldObject.spec.initContainers) ? oldObject.spec.initContainers.map(c, c.image) : [])
   matchImageReferences:
     - glob: "{{ signed_image_pattern }}"
   validationConfigurations:
@@ -65,6 +80,15 @@ spec:
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
         resources: [pods]
+  # Only pod creation and updates that change an image. Other updates (the Job controller removing
+  # its finalizer, label changes) must not be refused because an older pod predates the policy.
+  matchConditions:
+    - name: create-or-image-change
+      expression: >-
+        request.operation == 'CREATE' ||
+        object.spec.containers.map(c, c.image) != oldObject.spec.containers.map(c, c.image) ||
+        (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : []) !=
+        (has(oldObject.spec.initContainers) ? oldObject.spec.initContainers.map(c, c.image) : [])
   variables:
     - name: images
       expression: >-
