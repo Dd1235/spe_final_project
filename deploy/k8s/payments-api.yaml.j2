@@ -72,5 +72,5 @@ spec:
 {% endif %}
           resources:
             requests: { cpu: 100m, memory: 48Mi }
-            limits: { cpu: 500m, memory: 128Mi }
+            limits: { cpu: {{ api_cpu_limit | default("500m") }}, memory: 128Mi }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }

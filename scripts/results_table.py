@@ -18,6 +18,28 @@ def last(rs, **match):
 
 
 out = []
+pb = rows("pipeline_builds.csv")
+if pb:
+    # What each build taught; the CSV itself comes from Jenkins (scripts/pipeline_builds.py).
+    note = {
+        "1": "promoted without analysis: the gate's error was hidden by a pipe, so the gate now fails closed",
+        "2": "a good release; one host stall skewed a whole-window p99, so latency is now compared per 10 s bucket",
+        "3": "the new admission policy stalled the load generator Job's deletion; fixed with matchConditions and autogen off",
+        "4": "Kyverno could not find the SBOM attestation on Docker Hub; attestations now go through OCI referrers",
+        "5": "the pipeline's own verify needed the classic signature format flag",
+        "6": "release 2 (authorize/capture) promoted; signed image now on every pod (56 min: the laptop slept during the canary)",
+        "7": "the large-ticket fee bug: rolled back on I3, then repaired with 16 fee adjustments",
+        "8": "the laptop had slept past the database lease; the gate had no evidence and failed closed",
+        "9": "same cause; a preflight now stops the pipeline before the canary with the real reason",
+        "10": "the revert, promoted with 0 violations",
+    }
+    out += ["**Pipeline runs: every Jenkins build of the `tally` job**", "",
+            "| Build | Trigger | Commit | Outcome | Gate's reason | Minutes | What it showed |", "|---|---|---|---|---|---|---|"]
+    for r in pb:
+        out.append(f"| #{r['build']} | {r['trigger']} | `{r['commit']}` | {r['outcome']} | {r['reason']} | "
+                   f"{int(r['duration_s']) / 60:.0f} | {note.get(r['build'], '')} |")
+    out.append("")
+
 e1 = rows("e1_rolling_deploys.csv")
 if e1:
     out += ["**E1: rolling deploys under load**", "",
@@ -75,6 +97,10 @@ if e6t:
     canary = {}
     for r in e6c:
         canary.setdefault(r["fault"], []).append(r)
+    # A re-run on a newer base build replaces the earlier runs of that fault (clean releases and the
+    # latency fault were re-run after the gate began comparing latency per 10 s bucket).
+    base = lambda r: r["base_tag"].split("-")[0]
+    canary = {f: [r for r in rs if base(r) == base(rs[-1])] for f, rs in canary.items()}
     out += ["**E6: seeded-bug benchmark, which layer catches each fault**", "",
             "| Fault | Caught before deploy by | Canary verdicts | Detection after canary ready (s), median | Payments the canary wrote before rollback (median) | Gate's reason |",
             "|---|---|---|---|---|---|"]
@@ -88,6 +114,13 @@ if e6t:
         if r["caught_by"] != "none":
             names = [x for x in r["failing_tests"].split(";") if x]
             tests = ", ".join(f"`{x}`" for x in names[:2]) + (f" +{len(names) - 2} more" if len(names) > 2 else "")
+            if cr:  # ablation: deployed as a canary anyway
+                rb = [x for x in cr if x["verdict"] == "rollback"]
+                det = statistics.median(float(x["detect_s"]) for x in rb) if rb else 0
+                why = "; ".join(sorted({x["reasons"].split(";")[0][:60] for x in rb}))
+                out.append(f"| `{f}` | {layer_name.get(r['caught_by'], r['caught_by'])} ({tests}); deployed anyway as an ablation | "
+                           f"{len(rb)}/{len(cr)} rolled back | {det:.0f} | {statistics.median(int(x['canary_payments']) for x in rb) if rb else 0:.0f} | {why} |")
+                continue
             out.append(f"| `{f}` | {layer_name.get(r['caught_by'], r['caught_by'])} ({tests}) | not deployed | | | |")
             continue
         if not cr:
@@ -126,14 +159,16 @@ if e8:
 
 e4 = rows("e4_hpa_ramp.csv")
 if e4:
-    out += ["**E4: load ramp and the HPA**", "",
-            "| Condition | Ramp | First scale-out (s) | Max replicas | Charges | Failed | Lost | p50 (ms) | p99 (ms) |",
-            "|---|---|---|---|---|---|---|---|---|"]
-    for c in ("hpa", "fixed"):
-        r = last(e4, condition=c)
-        if r:
-            label = "HPA (CPU 60%, 2-5)" if c == "hpa" else "ablation: fixed 2 replicas"
-            out.append(f"| {label} | {r['from_rate']}→{r['to_rate']} req/s over {r['ramp']} | {r['first_scale_out_s']} | {r['max_replicas']} | {r['keys']} | {r['failed']} | {r['lost']} | {r['p50_ms']} | {r['p99_ms']} |")
+    out += ["**E4: load ramp and the HPA** (API container CPU limit lowered for the run so the API pods, not PostgreSQL, "
+            "saturate first on one laptop; the first pair is the earlier run at the normal limit, where two pods never saturated)", "",
+            "| Condition | API CPU limit | Ramp | First scale-out (s) | Max replicas | Charges | Failed | Lost | p50 (ms) | p99 (ms) |",
+            "|---|---|---|---|---|---|---|---|---|---|"]
+    for lim in sorted({r.get("api_cpu_limit") or "500m" for r in e4}, key=lambda x: -int(x.rstrip("m"))):
+        for c in ("hpa", "fixed"):
+            r = last(e4, condition=c, api_cpu_limit=lim)
+            if r:
+                label = "HPA (CPU 60%, 2-5)" if c == "hpa" else "ablation: fixed 2 replicas"
+                out.append(f"| {label} | {lim} | {r['from_rate']}→{r['to_rate']} req/s over {r['ramp']} | {r['first_scale_out_s']} | {r['max_replicas']} | {r['keys']} | {r['failed']} | {r['lost']} | {r['p50_ms']} | {r['p99_ms']} |")
     out.append("")
 
 e5 = rows("e5_retries.csv")

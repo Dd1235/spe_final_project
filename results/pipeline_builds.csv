@@ -1,0 +1,11 @@
+build,trigger,commit,result,outcome,gate_verdict,reason,duration_s,canary_analysis_s
+1,manual,6281abc,SUCCESS,promoted,,,361,0
+2,manual,507bc30,FAILED,rolled back by the gate,,p99 latency 31.5 ms vs stable 11.9 ms,210,83
+3,manual,510359c,FAILED,failed in Deploy canary,,,285,0
+4,manual,2edd6e4,FAILED,failed in Deploy canary,,,545,0
+5,GitHub push,1591e98,FAILED,failed in Sign & attest SBOM,,,1212,0
+6,GitHub push,ab9ca52,SUCCESS,promoted,promote,,3382,2573
+7,GitHub push,b0fc16f,FAILED,rolled back by the gate,,invariant violations: I3=7,174,33
+8,GitHub push,5df7bca,FAILED,rolled back by the gate,,no reconciler results for this version,327,188
+9,GitHub push,0a29da4,FAILED,rolled back by the gate,,no reconciler results for this version,343,188
+10,GitHub push,eeefb91,SUCCESS,promoted,promote,,351,188

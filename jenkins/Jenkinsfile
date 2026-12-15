@@ -134,7 +134,7 @@ pipeline {
                         }
                     }
                 }
-                sh 'docker push "$IMAGE" && docker push "$IMAGE_REPO:latest"'
+                sh 'docker push "$IMAGE"'
             }
         }
 
@@ -219,6 +219,8 @@ pipeline {
                     sh 'ansible-playbook deploy.yml -e image_repo="$IMAGE_REPO" -e image_tag="$SHA" -e track=stable'
                 }
                 sh 'scripts/post_event.sh promoted "$SHA"'
+                // latest moves only when a release is promoted, never to a build the gate rolled back.
+                sh 'docker tag "$IMAGE" "$IMAGE_REPO:latest" && docker push "$IMAGE_REPO:latest"'
                 sh 'kubectl --context "$KUBE_CONTEXT" -n tally get deploy -L version'
             }
         }
