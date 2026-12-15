@@ -21,7 +21,7 @@ func main() {
 	pool := env.OpenDB(20)
 	defer pool.Close()
 
-	svc := &payments.Service{Pool: pool, Version: env.Version, Instance: cfg.PodName, AblateIdempotency: cfg.AblateIdempotency}
+	svc := &payments.Service{Pool: pool, Version: env.Version, Instance: cfg.PodName, AuthTTL: cfg.AuthTTL, AblateIdempotency: cfg.AblateIdempotency}
 	if cfg.AblateOutbox {
 		cl, err := events.NewClient(cfg.KafkaBrokers)
 		if err != nil {
@@ -48,6 +48,34 @@ func main() {
 		env.Log.Info("listening", "addr", cfg.HTTPAddr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			env.Fatal("http server", err)
+		}
+	}()
+
+	// Expiry sweep: every pod runs it; SKIP LOCKED hands each pod different holds.
+	go func() {
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-env.Ctx.Done():
+				return
+			case <-t.C:
+			}
+			for {
+				n, err := svc.ExpireDue(env.Ctx, 200)
+				if err != nil {
+					if env.Ctx.Err() == nil {
+						env.Log.Warn("expiry sweep failed", "err", err)
+					}
+					break
+				}
+				if n > 0 {
+					env.Log.Info("holds_expired", "count", n)
+				}
+				if n < 200 {
+					break
+				}
+			}
 		}
 	}()
 

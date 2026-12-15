@@ -14,7 +14,7 @@ afterwards for losses and duplicates.
 
 Three things go beyond a typical pipeline:
 
-- **A seeded-bug benchmark for the pipeline itself.** Eleven realistic bugs live behind Go build tags.
+- **A seeded-bug benchmark for the pipeline itself.** Twelve realistic bugs live behind Go build tags.
   For each one the benchmark records which layer catches it (static checks, unit and property tests,
   integration tests, or the canary gate), how quickly, and how many payments the bad release wrote first.
   Clean releases go through the same gate to measure false rollbacks.
@@ -25,12 +25,21 @@ Three things go beyond a typical pipeline:
   Clients whose requests are cut mid-flight cannot know whether they were charged, so they retry with the
   same key; the audit shows how many of those had in fact committed and that none was charged twice.
 
+Two more pieces round it out:
+
+- **Two-step payments.** Authorize now, capture later (in full or in part), void, or let the hold expire, as with
+  card payments. Held money sits in a real `clearing:holds` ledger account, so a new invariant (I8) can prove that
+  every settled hold left clearing empty. A seeded bug that keeps a partial capture's last paise in clearing
+  is caught by an integration test, and by the canary on I8 when that test is taken away.
+- **Signed images only.** Jenkins signs each pushed digest with a key that never leaves Vault (Transit engine) and
+  attaches a signed SBOM; Kyverno and a built-in ValidatingAdmissionPolicy refuse unsigned or unknown images.
+
 | Rubric item | Marks | Where |
 |---|---|---|
 | Working project | 20 | Push → webhook → Jenkins → scans and tests → Docker Hub → Ansible → Kubernetes; refresh shows the change; logs in Kibana |
-| Advanced features | 3 | **Vault** (dynamic Postgres credentials through the Agent Injector, AppRole for Jenkins), **Ansible roles** (7), **HPA** |
+| Advanced features | 3 | **Vault** (dynamic Postgres credentials through the Agent Injector, AppRole for Jenkins, Transit signing key), **Ansible roles** (8), **HPA** |
 | Innovation | 2 | Invariant-gated canary with automatic rollback; zero downtime and correctness backed by measured counts |
-| Domain | 5 | **Finance** (idempotent payments, double-entry ledger, reconciliation) and **DevSecOps** (gosec, govulncheck, gitleaks, Trivy, Vault, least-privilege DB roles, non-root read-only containers) |
+| Domain | 5 | **Finance** (idempotent payments, authorize/capture, double-entry ledger, reconciliation) and **DevSecOps** (gosec, govulncheck, gitleaks, Trivy, image signing with a Vault-held key, SBOM attestation, admission control, Vault, least-privilege DB roles, non-root read-only containers) |
 
 Mandatory functionality from the guidelines:
 
@@ -92,6 +101,11 @@ to the same git SHA.
 - Idempotency: `INSERT … ON CONFLICT (idempotency_key) DO NOTHING`. On a conflict, the stored request hash
   is compared: same body → the stored payment is returned (200, `Idempotent-Replayed: true`); different body → 422.
   Fifty concurrent submissions of one key produce exactly one payment (tested).
+- Two-step payments: `"capture": false` posts customer −amount, `clearing:holds` +amount (no fee yet).
+  `POST /v1/payments/{id}/capture` (optional `amount_minor` ≤ authorized) posts one entry: clearing −authorized,
+  merchant +(captured − fee), fees +fee, customer +(authorized − captured). `/void` and the expiry sweep
+  (`AUTH_TTL`, every pod, `FOR UPDATE SKIP LOCKED`) post the release. Settlement locks the payment row, so a capture
+  racing a void settles once, and a retried capture with the same Idempotency-Key returns the stored result (tested).
 
 ### Invariants (what the canary gate checks)
 
@@ -104,10 +118,13 @@ to the same git SHA.
 | I5 | No outbox row waits more than 60 s | Stuck relay |
 | I6 | Each merchant balance equals the sum of its postings for the events the projector has processed | Projector double-applying or dropping events |
 | I7 | Every payment older than 2 minutes has reached the projector | Events lost anywhere between API and balances |
+| I8 | Every captured, voided or expired payment left `clearing:holds` at zero; clearing equals the open holds; no hold is overdue | Money stranded by settlement bugs |
 
-I1–I4 are attributed to the `app_version` (git SHA) of the pod that wrote the rows, which is how a
+I1–I4 and I8 are attributed to the `app_version` (git SHA) of the pod that wrote the rows, which is how a
 canary's mistakes are told apart from the stable release's. I5–I7 are global. Corrections posted by
-`remediate` are journal entries of their own kind, so a repaired payment satisfies I2–I4 and I6 again.
+`remediate` are journal entries of their own kind, so a repaired payment satisfies I2–I4 and I6 again. For a
+two-step payment the release that captured, voided or expired it is blamed (`settled_version`), not the one
+that authorized it.
 
 ## CI/CD pipeline
 
@@ -119,16 +136,22 @@ canary's mistakes are told apart from the stable release's. I5–I7 are global. 
 4. **Integration tests** against a throwaway PostgreSQL container: idempotency under 50 concurrent duplicates, key reuse, declines, the balance trigger, the HTTP API, every invariant firing on a tampered database, and outbox → Kafka (in-memory `kfake`) → projector → reconciler end to end
 5. **Build** the image, **Trivy** scan (fails on fixable CRITICAL)
 6. **Push** to Docker Hub, with credentials read from Vault through an AppRole (falls back to a Jenkins credential)
-7. **Deploy canary** with Ansible: migrations Job, then one canary pod beside the stable pods (≈1/3 of traffic)
-8. **Canary analysis** (`scripts/canary_gate.py`): polls Elasticsearch every 15 s for 3 minutes. It fails at once on any
+7. **Sign & attest SBOM** (`scripts/sign_image.sh`): cosign signs the pushed digest with `hashivault://tally-cosign`
+   (Vault Transit; Jenkins may sign but cannot read the key), syft writes an SPDX SBOM, cosign attests it, and both
+   are verified against `cosign.pub`. `sbom.spdx.json` is archived with the build
+8. **Deploy canary** with Ansible: migrations Job, then one canary pod beside the stable pods (≈1/3 of traffic)
+9. **Canary analysis** (`scripts/canary_gate.py`): polls Elasticsearch every 15 s for 3 minutes. It fails at once on any
    invariant violation for the canary's SHA, and on no traffic. It also compares the canary with the stable pods over
-   the same window and the same traffic, in the spirit of Netflix's Kayenta: a 5xx rate more than 1 point higher, or a
-   p99 latency above max(2 × stable, stable + 15 ms), fails it. Comparing against a live baseline rather than a fixed
-   threshold means a busy node or a slow database moves both sides together instead of failing a good release.
-9. **Promote** (rolling update of stable and the workers, canary to 0) or **roll back** (canary to 0, build red, and a
+   the same window and the same traffic, in the spirit of Netflix's Kayenta: a 5xx rate more than 1 point higher fails
+   it, and so does a p99 above max(2 × stable, stable + 15 ms) in at least half of the 10-second buckets where both
+   sides served traffic. Comparing against a live baseline rather than a fixed threshold means a busy node or a slow
+   database moves both sides together; comparing bucket by bucket stops a spike that happens to fall on more of the
+   canary's requests from failing a good release (pipeline build #2 was rolled back that way before the change). The
+   gate fails closed: anything but an explicit promote verdict rolls back.
+10. **Promote** (rolling update of stable and the workers, canary to 0) or **roll back** (canary to 0, build red, and a
    `remediate` dry run archived with the build). Either way a deploy event is sent to Logstash and appears in Kibana
 
-The two bugs on the `demo/*` branches pass every scan and test, and are caught only at step 8:
+The two bugs on the `demo/*` branches pass every scan and test, and are caught only at step 9:
 
 - `demo/fee-rounding-bug`: a new large-ticket pricing path uses a `float32` rate. Entries still balance,
   but some fees are 1 paisa off → **I3**.
@@ -137,7 +160,7 @@ The two bugs on the `demo/*` branches pass every scan and test, and are caught o
 
 ## Seeded-bug benchmark
 
-`internal/faults` holds eleven bugs, each compiled in only with its build tag (`go build -tags fault_fee_float32`);
+`internal/faults` holds twelve bugs, each compiled in only with its build tag (`go build -tags fault_fee_float32`);
 in a normal build every faulty branch is dead code. Each is written the way a reasonable engineer might have written
 the feature:
 
@@ -199,7 +222,11 @@ deploy, or (latency, 5xx) write nothing wrong.
 - **Zero-downtime rollout:** `maxUnavailable: 0`, `maxSurge: 1`, readiness on `/readyz` (DB ping, fails while draining),
   `preStop` sleep 5 s, `http.Server.Shutdown` on SIGTERM, `terminationGracePeriodSeconds: 30`, PDB `minAvailable: 1`.
 - **HPA:** `ContainerResource` CPU 60% on the app container (the Vault sidecar does not dilute it), 2–5 replicas.
-- **Ansible** (`ansible/`): roles `common`, `cluster`, `vault`, `elk`, `observability`, `datastores`, `app`. `site.yml`
+- **Admission control** (role `policy`): a Kyverno `ImageValidatingPolicy` admits `deepya123/tally` images only with a
+  signature and an SPDX SBOM attestation from the Vault Transit key, and rewrites the tag to the verified digest; a
+  built-in `ValidatingAdmissionPolicy` (CEL, no webhook) allows nothing else in the namespace but the platform images.
+  `-e image_policy=Audit` relaxes both for lab runs of unsigned local builds.
+- **Ansible** (`ansible/`): roles `common`, `cluster`, `vault`, `elk`, `observability`, `datastores`, `policy`, `app`. `site.yml`
   brings up everything; `deploy.yml` (`track=canary|stable|abort`) is what Jenkins runs. Manifests are Jinja templates
   in `deploy/k8s/`. Ansible's own secrets (Vault root token, Postgres admin password) are in `ansible/secrets/vault.yml`,
   encrypted with `ansible-vault`; the password file lives outside the repo (`~/.tally/vault_pass`).

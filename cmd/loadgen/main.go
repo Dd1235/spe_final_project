@@ -38,6 +38,7 @@ func main() {
 	flag.DurationVar(&o.Rebalance, "rebalance", time.Second, "close idle connections this often (spreads load to new pods)")
 	flag.DurationVar(&o.AuditDelay, "audit-delay", 3*time.Second, "wait before auditing a finished key")
 	flag.StringVar(&o.Label, "label", "adhoc", "experiment label written to the CSV")
+	flag.Float64Var(&o.AuthShare, "auth-share", 0, "share of charges sent as authorizations, then captured, voided or left to expire")
 	flag.StringVar(&out, "out", "", "append the summary as a CSV row to this file")
 	strict := flag.Bool("strict", false, "exit with status 2 if any payment was lost or duplicated")
 	flag.Parse()
@@ -56,6 +57,10 @@ func main() {
 	fmt.Fprintf(os.Stderr, "\n%s  %.0f req/s for %.0fs\n  charges %d  accepted %d  failed %d\n  LOST %d  DUPLICATED %d  (dup created on retry %d, replays %d)\n  5xx %d  net errors %d  skipped %d\n  latency p50 %.1fms  p95 %.1fms  p99 %.1fms  max %.1fms\n  versions %v\n",
 		s.RunID, s.Rate, s.DurationS, s.Keys, s.Accepted, s.Failed, s.Lost, s.Duplicated, s.DupCreated, s.Replays,
 		s.HTTP5xx, s.NetErrors, s.Skipped, s.P50, s.P95, s.P99, s.Max, s.Versions)
+	if h := s.Holds; h != nil {
+		fmt.Fprintf(os.Stderr, "  holds: authorized %d  captured %d  partly captured %d  voided %d  left to expire %d  settle failed %d\n",
+			h.Authorized, h.Captured, h.PartCaptured, h.Voided, h.LeftToExpire, h.SettleFailed)
+	}
 
 	if out != "" {
 		if err := appendCSV(out, s); err != nil {

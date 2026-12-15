@@ -43,6 +43,7 @@ spec:
               valueFrom: { fieldRef: { fieldPath: metadata.name } }
 {% include 'k8s/_dbenv.j2' %}
             - { name: SHUTDOWN_GRACE, value: "20s" }
+            - { name: AUTH_TTL, value: "{{ auth_ttl | default('2m') }}" }   # how long an authorization holds the money
 {% if ablate_graceful_shutdown | default(false) | bool %}
             - { name: ABLATE_GRACEFUL_SHUTDOWN, value: "true" }
 {% endif %}

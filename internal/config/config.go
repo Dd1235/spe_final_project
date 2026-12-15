@@ -33,6 +33,9 @@ type Config struct {
 
 	ShutdownGrace time.Duration
 
+	// AuthTTL is how long an authorization holds the customer's money before it expires.
+	AuthTTL time.Duration
+
 	// Ablation switches used only by the experiments in results/ (never on in a normal deploy).
 	AblateGracefulShutdown bool // exit immediately on SIGTERM
 	AblateIdempotency      bool // every request gets a fresh idempotency key
@@ -56,6 +59,7 @@ func Load() Config {
 		RelayBatch:             num("RELAY_BATCH", 500),
 		RelayInterval:          dur("RELAY_INTERVAL", 200*time.Millisecond),
 		ShutdownGrace:          dur("SHUTDOWN_GRACE", 20*time.Second),
+		AuthTTL:                dur("AUTH_TTL", 2*time.Minute),
 		AblateGracefulShutdown: flag("ABLATE_GRACEFUL_SHUTDOWN"),
 		AblateIdempotency:      flag("ABLATE_IDEMPOTENCY"),
 		AblateOutbox:           flag("ABLATE_OUTBOX"),

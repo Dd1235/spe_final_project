@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # E6, part 1: which pre-deploy layer catches each seeded fault?
-#   scripts/experiments/e6_fault_matrix_tests.sh
+#   scripts/experiments/e6_fault_matrix_tests.sh            (ONLY="a b" limits it to those faults)
 # For every fault in internal/faults it builds with the fault's tag and runs, in pipeline order:
 #   static  - go vet + gosec
 #   unit    - unit and property tests (no database)
@@ -23,6 +23,7 @@ failing() { grep -E '^\s*--- FAIL' | sed -E 's/.*--- FAIL: ([^ ]+).*/\1/' | sort
 
 for f in internal/faults/fault_*.go; do
   tag=$(basename "$f" .go); fault=${tag#fault_}
+  [[ -n ${ONLY:-} && " $ONLY " != *" $fault "* ]] && continue
   layer=none; tests=""
   if ! go vet -tags "$tag" ./... >/dev/null 2>&1 || ! gosec -quiet -tags "$tag" ./... >/dev/null 2>&1; then
     layer=static

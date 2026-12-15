@@ -36,6 +36,9 @@ type Options struct {
 	AuditDelay  time.Duration
 	RunID       string
 	Label       string
+	// AuthShare is the share of charges sent as authorizations ("capture": false). Each is then
+	// captured in full (60%), captured in part (20%), voided (10%) or left to expire (10%).
+	AuthShare float64
 }
 
 // Counters are cumulative for the run.
@@ -60,6 +63,14 @@ type Counters struct {
 	Lost             atomic.Int64 // accepted, but no payment exists
 	Duplicated       atomic.Int64 // extra payments beyond one per key
 	Declined         atomic.Int64
+
+	// Two-step payments (AuthShare > 0).
+	Authorized   atomic.Int64
+	Captured     atomic.Int64
+	PartCaptured atomic.Int64
+	Voided       atomic.Int64
+	LeftToExpire atomic.Int64
+	SettleFailed atomic.Int64 // capture/void never got a 2xx
 }
 
 // Summary is the final result of a run.
@@ -86,6 +97,18 @@ type Summary struct {
 	P99        float64          `json:"p99_ms"`
 	Max        float64          `json:"max_ms"`
 	Versions   map[string]int64 `json:"versions"`
+
+	Holds *HoldSummary `json:"holds,omitempty"`
+}
+
+// HoldSummary counts what happened to the run's authorizations.
+type HoldSummary struct {
+	Authorized   int64 `json:"authorized"`
+	Captured     int64 `json:"captured"`
+	PartCaptured int64 `json:"partially_captured"`
+	Voided       int64 `json:"voided"`
+	LeftToExpire int64 `json:"left_to_expire"`
+	SettleFailed int64 `json:"settle_failed"`
 }
 
 // Runner executes one run.
@@ -115,6 +138,12 @@ type charge struct {
 	CustomerID  string `json:"customer_id"`
 	MerchantID  string `json:"merchant_id"`
 	AmountMinor int64  `json:"amount_minor"`
+	Capture     *bool  `json:"capture,omitempty"`
+}
+
+type apiPayment struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
 }
 
 // New prepares a runner.
@@ -198,12 +227,20 @@ func (r *Runner) currentRate(elapsed time.Duration) float64 {
 
 func (r *Runner) oneCharge(ctx context.Context, i int) {
 	key := fmt.Sprintf("%s-%07d", r.Opt.RunID, i)
-	body := r.randomCharge()
+	c := r.randomCharge()
+	auth := randFloat() < r.Opt.AuthShare
+	if auth {
+		f := false
+		c.Capture = &f
+	}
+	body, _ := json.Marshal(c)
 	r.C.Keys.Add(1)
 
 	accepted, unsure := false, false
+	var pay apiPayment
 	for attempt := 1; attempt <= r.Opt.MaxAttempts; attempt++ {
-		code, err := r.post(ctx, key, body, attempt == 1)
+		code, out, err := r.post(ctx, "/v1/payments", key, body, attempt == 1)
+		pay = out
 		if err == nil && code >= 200 && code < 300 {
 			accepted = true
 			if unsure {
@@ -234,7 +271,7 @@ func (r *Runner) oneCharge(ctx context.Context, i int) {
 	if randFloat() < r.Opt.RetryFrac {
 		time.Sleep(time.Duration(randInt(400)) * time.Millisecond)
 		for attempt := 1; attempt <= r.Opt.MaxAttempts; attempt++ {
-			code, err := r.post(ctx, key, body, false)
+			code, _, err := r.post(ctx, "/v1/payments", key, body, false)
 			if err == nil && code == http.StatusOK {
 				r.C.Replays.Add(1)
 				break
@@ -252,9 +289,58 @@ func (r *Runner) oneCharge(ctx context.Context, i int) {
 	r.amu.Lock()
 	r.audit = append(r.audit, pendingKey{key: key, done: time.Now()})
 	r.amu.Unlock()
+
+	if auth && pay.Status == "authorized" {
+		r.settle(ctx, key, pay.ID, c.AmountMinor)
+	}
 }
 
-func (r *Runner) randomCharge() []byte {
+// settle plays the merchant's side of a two-step payment: after a short wait (an order being
+// packed), capture all of it, capture part of it, void it, or forget it and let it expire.
+func (r *Runner) settle(ctx context.Context, key, id string, amount int64) {
+	r.C.Authorized.Add(1)
+	time.Sleep(time.Duration(200+randInt(2800)) * time.Millisecond)
+	var path string
+	var body []byte
+	switch x := randFloat(); {
+	case x < 0.60:
+		path = "/v1/payments/" + id + "/capture"
+		r.C.Captured.Add(1)
+	case x < 0.80:
+		// Partial: a shipped subset of the order, or the rupee amount of a hold with paise.
+		part := amount - amount%100
+		if part == amount || part < 100 || randFloat() < 0.5 {
+			part = max(100, amount*int64(50+randInt(45))/100)
+		}
+		if part >= amount {
+			path = "/v1/payments/" + id + "/capture"
+			r.C.Captured.Add(1)
+			break
+		}
+		path = "/v1/payments/" + id + "/capture"
+		body, _ = json.Marshal(map[string]int64{"amount_minor": part})
+		r.C.PartCaptured.Add(1)
+	case x < 0.90:
+		path = "/v1/payments/" + id + "/void"
+		r.C.Voided.Add(1)
+	default:
+		r.C.LeftToExpire.Add(1)
+		return
+	}
+	for attempt := 1; attempt <= r.Opt.MaxAttempts; attempt++ {
+		code, _, err := r.post(ctx, path, key+"-settle", body, false)
+		if err == nil && code >= 200 && code < 300 {
+			return
+		}
+		if err == nil && code >= 400 && code < 500 {
+			break
+		}
+		time.Sleep(time.Duration(attempt) * 150 * time.Millisecond)
+	}
+	r.C.SettleFailed.Add(1)
+}
+
+func (r *Runner) randomCharge() charge {
 	c := charge{
 		CustomerID: fmt.Sprintf("c-%04d", randInt(r.Opt.Customers)),
 		MerchantID: fmt.Sprintf("m-%03d", randInt(r.Opt.Merchants)),
@@ -270,15 +356,15 @@ func (r *Runner) randomCharge() []byte {
 		c.CustomerID = fmt.Sprintf("blocked-%03d", randInt(50))
 		c.AmountMinor = 10_000
 	}
-	b, _ := json.Marshal(c)
-	return b
+	return c
 }
 
-func (r *Runner) post(ctx context.Context, key string, body []byte, first bool) (int, error) {
+func (r *Runner) post(ctx context.Context, path, key string, body []byte, first bool) (int, apiPayment, error) {
 	r.C.Attempts.Add(1)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.Opt.Target+"/v1/payments", bytes.NewReader(body))
+	var out apiPayment
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.Opt.Target+path, bytes.NewReader(body))
 	if err != nil {
-		return 0, err
+		return 0, out, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", key) // also lets net/http retry the POST on a dropped idle connection
@@ -286,10 +372,7 @@ func (r *Runner) post(ctx context.Context, key string, body []byte, first bool) 
 	resp, err := r.client.Do(req)
 	if err != nil {
 		r.C.NetErrors.Add(1)
-		return 0, err
-	}
-	var out struct {
-		Status string `json:"status"`
+		return 0, out, err
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&out)
 	_ = resp.Body.Close()
@@ -311,7 +394,7 @@ func (r *Runner) post(ctx context.Context, key string, body []byte, first bool) 
 			r.C.Declined.Add(1)
 		}
 	}
-	return resp.StatusCode, nil
+	return resp.StatusCode, out, nil
 }
 
 func (r *Runner) auditLoop(ctx context.Context) {
@@ -472,6 +555,17 @@ func (r *Runner) summary(elapsed time.Duration) Summary {
 		NetErrors: r.C.NetErrors.Load(), Skipped: r.C.Skipped.Load(),
 		P50: r.lat.Quantile(0.50), P95: r.lat.Quantile(0.95), P99: r.lat.Quantile(0.99), Max: r.lat.Max(),
 		Versions: vs,
+		Holds:    r.holds(),
+	}
+}
+
+func (r *Runner) holds() *HoldSummary {
+	if r.Opt.AuthShare <= 0 {
+		return nil
+	}
+	return &HoldSummary{
+		Authorized: r.C.Authorized.Load(), Captured: r.C.Captured.Load(), PartCaptured: r.C.PartCaptured.Load(),
+		Voided: r.C.Voided.Load(), LeftToExpire: r.C.LeftToExpire.Load(), SettleFailed: r.C.SettleFailed.Load(),
 	}
 }
 

@@ -1,5 +1,5 @@
-// Package payments implements charges: idempotent, double-entry, and published through a
-// transactional outbox.
+// Package payments implements charges and two-step payments (authorize, then capture, void or
+// expire): idempotent, double-entry, and published through a transactional outbox.
 package payments
 
 import (
@@ -23,8 +23,12 @@ import (
 )
 
 const (
-	StatusSucceeded = "succeeded"
-	StatusDeclined  = "declined"
+	StatusSucceeded  = "succeeded"
+	StatusDeclined   = "declined"
+	StatusAuthorized = "authorized" // money held in the clearing account
+	StatusCaptured   = "captured"
+	StatusVoided     = "voided"
+	StatusExpired    = "expired"
 
 	// DeclineLimitMinor: charges above Rs 50,000 are declined (a stand-in for a risk rule).
 	DeclineLimitMinor = 5_000_000
@@ -52,7 +56,13 @@ type ChargeRequest struct {
 	MerchantID  string `json:"merchant_id"`
 	AmountMinor int64  `json:"amount_minor"`
 	Currency    string `json:"currency"`
+	// Capture false authorizes only: the money is held until a capture, a void or the expiry.
+	// Absent or true charges in one step.
+	Capture *bool `json:"capture,omitempty"`
 }
+
+// Deferred reports whether the request authorizes now and captures later.
+func (r ChargeRequest) Deferred() bool { return r.Capture != nil && !*r.Capture }
 
 // Validate normalises and checks the request.
 func (r *ChargeRequest) Validate() error {
@@ -86,6 +96,11 @@ type Payment struct {
 	DeclineReason string    `json:"decline_reason,omitempty"`
 	AppVersion    string    `json:"app_version"`
 	CreatedAt     time.Time `json:"created_at"`
+
+	// Two-step payments only.
+	CapturedMinor   *int64     `json:"captured_minor,omitempty"`
+	AuthorizedUntil *time.Time `json:"authorized_until,omitempty"`
+	SettledVersion  string     `json:"settled_version,omitempty"` // release that captured, voided or expired it
 }
 
 // Publisher sends an event straight to Kafka (outbox ablation only).
@@ -98,6 +113,8 @@ type Service struct {
 	Pool     *pgxpool.Pool
 	Version  string
 	Instance string // pod name; only the seeded idem_per_instance fault uses it
+
+	AuthTTL time.Duration // how long an authorization holds the money; DefaultAuthTTL if zero
 
 	// Ablations for experiments; all false in normal operation.
 	AblateIdempotency bool
@@ -122,6 +139,9 @@ func (s *Service) Charge(ctx context.Context, req ChargeRequest) (p Payment, rep
 		return Payment{}, false, err
 	}
 	hash := idempotency.RequestHash(req.CustomerID, req.MerchantID, req.Currency, req.AmountMinor)
+	if req.Deferred() {
+		hash = idempotency.AuthorizationHash(req.CustomerID, req.MerchantID, req.Currency, req.AmountMinor)
+	}
 	key := idempotency.ScopedKey(req.MerchantID, req.ClientKey)
 	if faults.On("idem_per_instance") {
 		key = idempotency.ScopedKey(s.Instance+"/"+req.MerchantID, req.ClientKey)
@@ -132,7 +152,14 @@ func (s *Service) Charge(ctx context.Context, req ChargeRequest) (p Payment, rep
 
 	status, reason := decide(req)
 	var fee int64
-	if status == StatusSucceeded {
+	var until *time.Time
+	switch {
+	case status == StatusSucceeded && req.Deferred():
+		// The fee is charged on capture, on the amount captured.
+		status = StatusAuthorized
+		t := time.Now().Add(s.authTTL()).UTC()
+		until = &t
+	case status == StatusSucceeded:
 		fee = fees.Compute(req.AmountMinor)
 		if faults.On("fee_float32") {
 			fee = largeTicketFee(req.AmountMinor)
@@ -141,6 +168,7 @@ func (s *Service) Charge(ctx context.Context, req ChargeRequest) (p Payment, rep
 	p = Payment{
 		ID: uuid.New(), CustomerID: req.CustomerID, MerchantID: req.MerchantID, Currency: req.Currency,
 		AmountMinor: req.AmountMinor, FeeMinor: fee, Status: status, DeclineReason: reason, AppVersion: s.Version,
+		AuthorizedUntil: until,
 	}
 
 	tx, err := s.Pool.Begin(ctx)
@@ -153,12 +181,12 @@ func (s *Service) Charge(ctx context.Context, req ChargeRequest) (p Payment, rep
 	// the winner to commit, then sees the conflict and replays the stored payment.
 	err = tx.QueryRow(ctx, `
 		INSERT INTO payments (id, idempotency_key, client_key, request_hash, customer_id, merchant_id,
-		                      currency, amount_minor, fee_minor, status, decline_reason, app_version)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), $12)
+		                      currency, amount_minor, fee_minor, status, decline_reason, app_version, authorized_until)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), $12, $13)
 		ON CONFLICT (idempotency_key) DO NOTHING
 		RETURNING created_at`,
 		p.ID, key, req.ClientKey, hash, p.CustomerID, p.MerchantID, p.Currency,
-		p.AmountMinor, p.FeeMinor, p.Status, p.DeclineReason, p.AppVersion,
+		p.AmountMinor, p.FeeMinor, p.Status, p.DeclineReason, p.AppVersion, p.AuthorizedUntil,
 	).Scan(&p.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		stored, storedHash, err := s.byKey(ctx, tx, key)
@@ -200,7 +228,13 @@ func (s *Service) Charge(ctx context.Context, req ChargeRequest) (p Payment, rep
 	}
 
 	b := &pgx.Batch{}
-	if status == StatusSucceeded || faults.On("decline_posts_ledger") {
+	if status == StatusAuthorized {
+		entryID := uuid.New()
+		b.Queue(`INSERT INTO journal_entries (id, payment_id, kind) VALUES ($1, $2, 'authorization')`, entryID, p.ID)
+		queuePostings(b, entryID, ledger.AuthorizePostings(p.CustomerID, p.AmountMinor))
+		evt.Type = events.TypeAuthorized
+	}
+	if status == StatusSucceeded || (status == StatusDeclined && faults.On("decline_posts_ledger")) {
 		entryID := uuid.New()
 		ps := ledger.ChargePostings(p.CustomerID, p.MerchantID, p.AmountMinor, p.FeeMinor)
 		if faults.On("sign_flip") {
@@ -253,12 +287,12 @@ func (s *Service) Charge(ctx context.Context, req ChargeRequest) (p Payment, rep
 }
 
 const paymentCols = `id, customer_id, merchant_id, currency, amount_minor, fee_minor, status,
-	COALESCE(decline_reason, ''), app_version, created_at`
+	COALESCE(decline_reason, ''), app_version, created_at, captured_minor, authorized_until, COALESCE(settled_version, '')`
 
 func scanPayment(row pgx.Row, extra ...any) (Payment, error) {
 	var p Payment
 	dest := append([]any{&p.ID, &p.CustomerID, &p.MerchantID, &p.Currency, &p.AmountMinor, &p.FeeMinor,
-		&p.Status, &p.DeclineReason, &p.AppVersion, &p.CreatedAt}, extra...)
+		&p.Status, &p.DeclineReason, &p.AppVersion, &p.CreatedAt, &p.CapturedMinor, &p.AuthorizedUntil, &p.SettledVersion}, extra...)
 	err := row.Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Payment{}, ErrNotFound

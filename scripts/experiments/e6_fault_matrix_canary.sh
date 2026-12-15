@@ -8,7 +8,8 @@ source "$(dirname "$0")/lib.sh"
 RUNS=${1:-3}; CLEAN=${2:-10}; RATE=${3:-60}
 OUT=$RESULTS/e6_fault_matrix_canary.csv
 HDR="date,base_tag,fault,run,verdict,detect_s,rollback_s,canary_requests,canary_payments,violations,reasons"
-# FAULTS="a b" overrides the list (e.g. to rerun one fault).
+# FAULTS="a b" overrides the list (e.g. to rerun one fault). AUTH_SHARE (default 0.3) is the share
+# of traffic sent as two-step payments, which the hold faults need.
 FAULTS=(${FAULTS:-$(awk -F, 'NR > 1 && $4 == "none" { print $3 }' "$RESULTS/e6_fault_matrix_tests.csv" | sort -u)})
 log "faults that reach the canary: ${FAULTS[*]}"
 
@@ -21,7 +22,7 @@ done
 
 deploy_stable
 total=$(( (${#FAULTS[@]} * RUNS + CLEAN) * 260 + 300 ))
-start_loadgen e6 "$RATE" "${total}s" "e6-fault-matrix"
+start_loadgen e6 "$RATE" "${total}s" "e6-fault-matrix" -e loadgen_auth_share="${AUTH_SHARE:-0.3}"
 sleep 30
 run() {  # run <base-tag> <fault> <i>
   local tag="$1-r$3-$(date +%H%M%S)" row

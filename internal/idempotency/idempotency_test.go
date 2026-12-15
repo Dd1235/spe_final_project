@@ -48,3 +48,12 @@ func TestScopedKeyAndKeyHash(t *testing.T) {
 		t.Error("unexpected key hash")
 	}
 }
+
+func TestAuthorizationHashDiffersFromCharge(t *testing.T) {
+	if bytes.Equal(RequestHash("c1", "m1", "INR", 100), AuthorizationHash("c1", "m1", "INR", 100)) {
+		t.Fatal("an authorization and a charge with the same body must not share a request hash")
+	}
+	if !bytes.Equal(AuthorizationHash("c1", "m1", "INR", 100), AuthorizationHash("c1", "m1", "INR", 100)) {
+		t.Fatal("authorization hash is not deterministic")
+	}
+}

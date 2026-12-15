@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kgo"
 
@@ -174,5 +175,83 @@ func TestRemediationRepairsWhatABadReleaseWrote(t *testing.T) {
 	}
 	if replay.Applied != 0 || replay.Skipped != 5 {
 		t.Fatalf("replay: %+v", replay)
+	}
+}
+
+// Two-step payments end to end: clean holds pass I8; a capture by a bad release that leaves paise
+// in the clearing account fails I8 for that release (not for the release that authorized), and a
+// hold_release correction drains it. The leak is written by hand exactly as the seeded
+// capture_drops_dust fault writes it, so this test runs in a normal build.
+func TestHoldLeftInClearingIsCaughtAndReleased(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	good := &payments.Service{Pool: pool, Version: "good"}
+	auth := func(key string, amount int64) payments.Payment {
+		t.Helper()
+		capture := false
+		p, _, err := good.Charge(ctx, payments.ChargeRequest{ClientKey: key, CustomerID: "c-1", MerchantID: "m-1", AmountMinor: amount, Capture: &capture})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for i := 0; i < 6; i++ {
+		p := auth(fmt.Sprintf("h%d", i), 10_050)
+		var err error
+		switch i % 3 {
+		case 0:
+			_, _, err = good.Capture(ctx, p.ID, "cap", nil)
+		case 1:
+			amt := int64(10_000) // the rupee amount: leaves 50 paise to release
+			_, _, err = good.Capture(ctx, p.ID, "cap", &amt)
+		default:
+			_, _, err = good.Void(ctx, p.ID, "void")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	auth("open", 7_000) // still held
+	project(t, pool)
+	if v := violations(t, pool, "good"); v["I8"] != 0 || v["I2"] != 0 || v["I3"] != 0 || v["I6"] != 0 {
+		t.Fatalf("clean holds: %v", v)
+	}
+
+	// Release "bad" captures 10,000 of a 10,050 hold the way capture_drops_dust does.
+	leak := auth("leak", 10_050)
+	exec(t, pool, `
+		WITH upd AS (UPDATE payments SET status = 'captured', captured_minor = 10000, fee_minor = $2,
+		             settled_version = 'bad', settled_at = now() WHERE id = $1),
+		     ev AS (INSERT INTO outbox (event_id, payment_id, merchant_id, payload)
+		            VALUES ($3, $1, 'm-1', jsonb_build_object('event_id', $3::uuid, 'type', 'payment.captured', 'payment_id', $1::uuid,
+		                    'merchant_id', 'm-1', 'merchant_amount_minor', 10000 - $2::bigint))),
+		     je AS (INSERT INTO journal_entries (id, payment_id, kind, event_id) VALUES (gen_random_uuid(), $1, 'capture', $3) RETURNING id)
+		INSERT INTO postings (entry_id, account_id, amount_minor)
+		SELECT je.id, a, v FROM je, (VALUES ('clearing:holds', -10000::bigint), ('merchant:m-1', 10000 - $2::bigint), ('platform:fees', $2::bigint)) x(a, v)`,
+		leak.ID, int64(292), uuid.New())
+	project(t, pool)
+	if v := violations(t, pool, "bad"); v["I8"] != 2 { // the payment, plus the global clearing check
+		t.Fatalf("leak: want I8 for bad + global, got %v", v)
+	}
+	if v := violations(t, pool, "good"); v["I8"] != 1 { // only the global check: good settled nothing wrong
+		t.Fatalf("leak must not be blamed on the authorizing release: %v", v)
+	}
+
+	plan, err := remediation.Plan(ctx, pool, "bad")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.HoldReleases != 1 || plan.CustomerRefunds != 50 {
+		t.Fatalf("plan: %+v", plan)
+	}
+	if _, err := remediation.Apply(ctx, pool, plan, "test: release stranded paise"); err != nil {
+		t.Fatal(err)
+	}
+	project(t, pool)
+	if v := violations(t, pool, "bad"); v["I8"] != 0 || v["I1"] != 0 || v["I6"] != 0 {
+		t.Fatalf("after hold_release: %v", v)
+	}
+	if again, _ := remediation.Plan(ctx, pool, "bad"); again.HoldReleases != 0 {
+		t.Fatalf("re-plan found %d hold releases", again.HoldReleases)
 	}
 }

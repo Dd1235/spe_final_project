@@ -251,7 +251,7 @@ def ensureTraffic() {
         script: 'kubectl --context "$KUBE_CONTEXT" -n tally get job loadgen -o jsonpath="{.status.active}" 2>/dev/null || true').trim()
     if (active != '1') {
         dir('ansible') {
-            sh 'ansible-playbook loadgen.yml -e image_repo="$IMAGE_REPO" -e image_tag="$SHA" -e loadgen_rate=50 -e loadgen_duration=15m'
+            sh 'ansible-playbook loadgen.yml -e image_repo="$IMAGE_REPO" -e image_tag="$SHA" -e loadgen_rate=50 -e loadgen_duration=15m -e loadgen_auth_share=0.3'
         }
     }
 }

@@ -42,4 +42,5 @@ var Catalog = []Fault{
 	{"key_reuse_unchecked", "replay path skips the request-hash comparison", "integration tests"},
 	{"decline_posts_ledger", "declined charges still write a journal entry", "integration tests"},
 	{"replay_reposts_entry", "replays re-post the journal entry to self-heal missing ones", "integration tests"},
+	{"capture_drops_dust", "a partial capture skips releasing a remainder under Rs 1 to avoid dust postings; the paise stay in clearing", "integration tests (canary: I8 without that test)"},
 }

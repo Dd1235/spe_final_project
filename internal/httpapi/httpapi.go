@@ -24,7 +24,7 @@ import (
 
 // Banner is the status page tagline. The evaluation demo changes this line and pushes, to show
 // the new text appear on refresh with no failed requests.
-const Banner = "Zero-downtime payments, deployed only when the ledger says so."
+const Banner = "Authorize now, capture later: every held rupee accounted for."
 
 // Server wires the payments service to HTTP.
 type Server struct {
@@ -54,6 +54,8 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/payments", s.createPayment)
 	mux.HandleFunc("GET /v1/payments/{id}", s.getPayment)
+	mux.HandleFunc("POST /v1/payments/{id}/capture", s.capturePayment)
+	mux.HandleFunc("POST /v1/payments/{id}/void", s.voidPayment)
 	mux.HandleFunc("POST /v1/audit/keys", s.auditKeys)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	mux.HandleFunc("GET /readyz", s.readyz)
@@ -64,6 +66,7 @@ func (s *Server) Handler() http.Handler {
 // reqInfo collects fields for the access log line; handlers fill in what they know.
 type reqInfo struct {
 	paymentID string
+	status    string // the payment's status after this request (Kibana's authorization funnel)
 	keyHash   string
 	replayed  bool
 	errMsg    string
@@ -125,6 +128,9 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			if ri.paymentID != "" {
 				attrs = append(attrs, "payment_id", ri.paymentID)
 			}
+			if ri.status != "" {
+				attrs = append(attrs, "payment_status", ri.status)
+			}
 			if ri.keyHash != "" {
 				attrs = append(attrs, "idempotency_key_hash", ri.keyHash)
 			}
@@ -168,6 +174,7 @@ func (s *Server) createPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ri.paymentID = p.ID.String()
+	ri.status = p.Status
 	ri.replayed = replayed
 	code := http.StatusCreated
 	if replayed {
@@ -175,6 +182,70 @@ func (s *Server) createPayment(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Idempotent-Replayed", "true")
 	}
 	writeJSON(w, code, p)
+}
+
+// capturePayment settles an authorization: POST /v1/payments/{id}/capture with an
+// Idempotency-Key and an optional body {"amount_minor": n} for a partial capture.
+func (s *Server) capturePayment(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AmountMinor *int64 `json:"amount_minor"`
+	}
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	s.settle(w, r, func(id uuid.UUID, key string) (payments.Payment, bool, error) {
+		return s.Svc.Capture(r.Context(), id, key, body.AmountMinor)
+	})
+}
+
+// voidPayment releases an authorization: POST /v1/payments/{id}/void with an Idempotency-Key.
+func (s *Server) voidPayment(w http.ResponseWriter, r *http.Request) {
+	s.settle(w, r, func(id uuid.UUID, key string) (payments.Payment, bool, error) {
+		return s.Svc.Void(r.Context(), id, key)
+	})
+}
+
+func (s *Server) settle(w http.ResponseWriter, r *http.Request, do func(uuid.UUID, string) (payments.Payment, bool, error)) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid payment id")
+		return
+	}
+	key := r.Header.Get("Idempotency-Key")
+	ri := info(r)
+	ri.paymentID = id.String()
+	if key != "" {
+		ri.keyHash = idempotency.KeyHash(key)
+	}
+	p, replayed, err := do(id, key)
+	var verr payments.ValidationError
+	switch {
+	case errors.As(err, &verr):
+		writeError(w, http.StatusBadRequest, verr.Msg)
+		return
+	case errors.Is(err, payments.ErrNotFound):
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	case errors.Is(err, payments.ErrNotAuthorized):
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	case errors.Is(err, payments.ErrKeyReuse):
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	case err != nil:
+		ri.errMsg = err.Error()
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	ri.replayed = replayed
+	ri.status = p.Status
+	if replayed {
+		w.Header().Set("Idempotent-Replayed", "true")
+	}
+	writeJSON(w, http.StatusOK, p)
 }
 
 func (s *Server) getPayment(w http.ResponseWriter, r *http.Request) {

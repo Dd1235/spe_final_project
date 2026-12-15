@@ -92,7 +92,50 @@ kubectl --context tally -n tally exec postgres-0 -c postgres -- psql -U postgres
 Each service has its own Kubernetes service account, Vault role and policy, and a Postgres group role with only
 the grants it needs (`migrations/0002_roles.sql`).
 
-## 6. Results (1 min)
+## 6. Signed images only (1 min)
+
+Jenkins signs every pushed digest with the key in Vault Transit and attaches a signed SBOM ("Sign & attest SBOM"
+stage; `sbom.spdx.json` is archived with the build). The cluster refuses anything else:
+
+```bash
+REF=$(kubectl --context tally -n tally get pod -l app=payments-api -o jsonpath='{.items[0].spec.containers[0].image}')
+echo "$REF"                                                       # pinned to a digest by the admission policy
+cosign verify --key cosign.pub --insecure-ignore-tlog "$REF" | head -c 300   # signed by the Vault key
+cosign verify-attestation --key cosign.pub --insecure-ignore-tlog --type spdxjson "$REF" >/dev/null && echo "SBOM ok"
+
+# An image that did not come through the pipeline:
+kubectl --context tally -n tally run rogue --image=deepya123/tally:6281abc --restart=Never   # denied: not signed
+kubectl --context tally -n tally run rogue --image=nginx --restart=Never                     # denied: not allowed here
+```
+
+The private key cannot be read, even by Jenkins (its policy allows `transit/sign` only):
+
+```bash
+kubectl --context tally -n vault exec vault-0 -- vault read transit/export/signing-key/tally-cosign   # error
+```
+
+Lab experiments run unsigned local builds (`tally:<sha>`), so they switch the policy to Audit first:
+`ansible-playbook site.yml --tags policy -e image_policy=Audit` (and back without the `-e`).
+
+## 7. Two-step payments (1 min)
+
+```bash
+API=<status page URL>
+P=$(curl -s -XPOST $API/v1/payments -H 'Idempotency-Key: demo-hold-1' \
+     -d '{"customer_id":"c-1","merchant_id":"m-1","amount_minor":10050,"capture":false}')
+echo "$P"                                                   # status authorized, fee 0, authorized_until
+ID=$(echo "$P" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+curl -s -XPOST $API/v1/payments/$ID/capture -H 'Idempotency-Key: demo-cap-1' -d '{"amount_minor":6000}'
+curl -s -XPOST $API/v1/payments/$ID/void -H 'Idempotency-Key: demo-void-1'   # 409: already captured
+```
+
+The capture posts the fee on Rs 60, credits the merchant, and returns the other Rs 40.50 to the customer in the same
+journal entry. Invariant I8 (Kibana, "Invariants by app_version") checks that every settled hold left the clearing
+account empty. The seeded fault `capture_drops_dust` keeps the paise of a partial capture in clearing. An
+integration test catches it (it captures Rs 100 of a Rs 100.50 hold); deployed anyway, the canary gate rolls it back
+on I8.
+
+## 8. Results (1 min)
 
 Show the tables in the README (`results/*.csv`), especially the seeded-bug benchmark: which layer catches which kind
 of bug, and that clean releases are not rolled back. To regenerate a table: `python3 scripts/results_table.py`.

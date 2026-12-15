@@ -16,8 +16,18 @@ func ScopedKey(merchant, clientKey string) string {
 // RequestHash fingerprints the business content of a charge. The same key with a different
 // hash is a client bug and is rejected with 422.
 func RequestHash(customer, merchant, currency string, amount int64) []byte {
+	return hashFields(amount, customer, merchant, currency)
+}
+
+// AuthorizationHash is RequestHash for an authorization (capture deferred). It differs from the
+// hash of a one-step charge with the same body, so reusing a key across the two is rejected.
+func AuthorizationHash(customer, merchant, currency string, amount int64) []byte {
+	return hashFields(amount, customer, merchant, currency, "authorize")
+}
+
+func hashFields(amount int64, fields ...string) []byte {
 	h := sha256.New()
-	for _, s := range []string{customer, merchant, currency} {
+	for _, s := range fields {
 		var n [4]byte
 		binary.BigEndian.PutUint32(n[:], uint32(len(s))) // #nosec G115 -- lengths are bounded by request validation
 		h.Write(n[:])

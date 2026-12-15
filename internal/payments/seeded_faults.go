@@ -58,3 +58,15 @@ func postEntry(ctx context.Context, tx pgx.Tx, p Payment) error {
 		entryID, ps[0].Account, ps[0].Amount, ps[1].Account, ps[1].Amount, ps[2].Account, ps[2].Amount)
 	return tx.SendBatch(ctx, b).Close()
 }
+
+// capture_drops_dust: when a partial capture leaves less than Rs 1, the capture skips the release
+// posting to avoid "dust" lines and moves only the captured amount out of clearing. The entry still
+// balances, and a test that captures part of a round amount passes; capturing the rupee amount of
+// an authorization with paise leaves those paise in clearing for good.
+func captureDroppingDust(p Payment, captured int64) []ledger.Posting {
+	return []ledger.Posting{
+		{Account: ledger.ClearingAccount, Amount: -captured},
+		{Account: ledger.MerchantPrefix + p.MerchantID, Amount: captured - p.FeeMinor},
+		{Account: ledger.FeesAccount, Amount: p.FeeMinor},
+	}
+}
