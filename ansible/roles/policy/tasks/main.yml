@@ -1,0 +1,63 @@
+# Admission control: Kyverno checks every Tally image against the signing key in Vault Transit.
+# Only the admission controller runs (background, cleanup and reports controllers are off to save
+# memory on a single-node cluster).
+- name: Add the Kyverno Helm repository
+  kubernetes.core.helm_repository:
+    name: kyverno
+    repo_url: https://kyverno.github.io/kyverno/
+
+- name: Install Kyverno (admission controller only)
+  kubernetes.core.helm:
+    kube_context: "{{ kube_context }}"
+    name: kyverno
+    chart_ref: kyverno/kyverno
+    chart_version: "{{ kyverno_chart_version }}"
+    release_namespace: "{{ kyverno_namespace }}"
+    create_namespace: true
+    update_repo_cache: true
+    wait: true
+    wait_timeout: 10m
+    values:
+      admissionController:
+        replicas: 1
+        container:
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 384Mi }
+      backgroundController: { enabled: false }
+      cleanupController: { enabled: false }
+      reportsController: { enabled: false }
+      webhooksCleanup: { enabled: false }
+      policyReportsCleanup: false
+      test: { enabled: false }
+      config:
+        # Do not police the platform's own namespaces.
+        resourceFiltersExcludeNamespaces: [kube-system, kyverno, vault, logging]
+
+- name: Read the image-signing public key from Vault Transit
+  ansible.builtin.shell: |
+    set -o pipefail
+    kubectl --context {{ kube_context }} -n {{ vault_namespace }} exec vault-0 -- \
+      env VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN='{{ vault_root_token }}' \
+      vault read -format=json transit/keys/tally-cosign \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; print(d["keys"][str(d["latest_version"])]["public_key"].strip())'
+  args: { executable: /bin/bash }
+  register: cosign_pub
+  changed_when: false
+
+- name: Save the public key for cosign verify
+  ansible.builtin.copy:
+    content: "{{ cosign_pub.stdout }}\n"
+    dest: "{{ playbook_dir }}/../cosign.pub"
+    mode: "0644"
+
+- name: Apply the image policies ({{ image_policy }})
+  kubernetes.core.k8s:
+    context: "{{ kube_context }}"
+    state: present
+    apply: true
+    definition: "{{ lookup('template', 'image-policy.yaml.j2') | from_yaml_all | list }}"
+
+- name: Summary
+  ansible.builtin.debug:
+    msg: "Kyverno {{ image_policy }}: {{ signed_image_pattern }} must be signed by transit/keys/tally-cosign and carry an SPDX SBOM attestation"

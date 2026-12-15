@@ -6,10 +6,19 @@ promote it. The canary FAILS if, after the analysis window:
   * the reconciler reported any invariant violation (I1-I4) for rows written by the canary,
   * the canary served fewer than --min-requests (no traffic means no evidence), or
   * the canary's 5xx rate exceeds the stable pods' rate by more than --max-5xx-delta, or
-  * the canary's p99 latency exceeds max(--max-p99-ratio x stable p99, stable p99 + --min-p99-delta-ms).
+  * the canary is slower than stable in most time buckets (below).
 The 5xx and latency checks compare the canary with the stable pods over the same window and the
 same traffic (the baseline idea from Netflix's Kayenta), so a slow node or a busy database moves
 both sides at once. Health checks play no part: the seeded bugs keep every probe green.
+
+Latency is compared bucket by bucket, not as one p99 per side. The window is cut into --bucket
+second slices; a slice counts against the canary when its p99 there exceeds
+max(--max-p99-ratio x stable p99, stable p99 + --min-p99-delta-ms) in the same slice, and the
+canary fails when at least half of the slices where both sides served --min-bucket-requests (and
+at least --min-slow-buckets of them) count against it. Its first --warmup seconds are left out.
+One p99 over the whole window is decided by when the canary's requests happened to fall: a canary
+that starts during a database stall that also slows stable, or that serves a smaller share of
+traffic during a spike, has a worse whole-window p99 with identical code.
 
 It checks every --poll seconds and fails fast: on the first invariant violation at once, and on
 5xx or latency once the canary has served --fast-requests payment requests.
@@ -35,7 +44,7 @@ def invariants(a, since_ms):
         "query": {"bool": {"filter": [
             {"term": {"msg": "invariant_check"}},
             {"term": {"app_version": a.version}},
-            {"range": {"@timestamp": {"gte": since_ms, "format": "epoch_millis"}}},
+            {"range": {"@timestamp": {"gte": since_ms, "lte": a.until_ms or "now", "format": "epoch_millis"}}},
         ]}},
         "aggs": {"inv": {"terms": {"field": "invariant", "size": 20},
                          "aggs": {"violations": {"max": {"field": "violations"}},
@@ -54,32 +63,60 @@ def http_stats(a, since_ms):
             {"term": {"msg": "http_request"}},
             {"term": {"service": "payments-api"}},
             {"term": {"route": "POST /v1/payments"}},
-            {"range": {"@timestamp": {"gte": since_ms, "format": "epoch_millis"}}},
+            {"range": {"@timestamp": {"gte": since_ms, "lte": a.until_ms or "now", "format": "epoch_millis"}}},
         ]}},
-        "aggs": {"canary": {"filter": {"term": {"app_version": a.version}},
-                            "aggs": {"e5": {"filter": {"range": {"status": {"gte": 500}}}},
-                                     "p99": {"percentiles": {"field": "latency_ms", "percents": [99]}}}},
-                 "stable": {"filter": {"bool": {"must_not": {"term": {"app_version": a.version}}}},
-                            "aggs": {"e5": {"filter": {"range": {"status": {"gte": 500}}}},
-                                     "p99": {"percentiles": {"field": "latency_ms", "percents": [99]}}}}},
+        "aggs": {k: {"filter": f,
+                     "aggs": {"e5": {"filter": {"range": {"status": {"gte": 500}}}},
+                              "first": {"min": {"field": "@timestamp"}},
+                              "p99": {"percentiles": {"field": "latency_ms", "percents": [99]}},
+                              "t": {"date_histogram": {"field": "@timestamp", "fixed_interval": f"{a.bucket}s"},
+                                    "aggs": {"p99": {"percentiles": {"field": "latency_ms", "percents": [99]}}}}}}
+                 for k, f in (("canary", {"term": {"app_version": a.version}}),
+                              ("stable", {"bool": {"must_not": {"term": {"app_version": a.version}}}}))},
     }
     aggs = es(a.es, a.index, body)["aggregations"]
 
     def side(k):
         n, e = aggs[k]["doc_count"], aggs[k]["e5"]["doc_count"]
         p99 = list(aggs[k]["p99"]["values"].values())[0]
-        return {"requests": n, "errors_5xx": e, "rate_5xx": (e / n) if n else 0.0, "p99_ms": p99}
+        buckets = {b["key"]: (b["doc_count"], list(b["p99"]["values"].values())[0]) for b in aggs[k]["t"]["buckets"]}
+        return {"requests": n, "errors_5xx": e, "rate_5xx": (e / n) if n else 0.0, "p99_ms": p99,
+                "first_ms": aggs[k]["first"]["value"], "buckets": buckets}
     return side("canary"), side("stable")
+
+
+def latency_buckets(a, canary, stable):
+    """Pairs the two sides' time buckets; returns (paired, slow) lists of (start_ms, canary p99, stable p99)."""
+    first = canary.get("first_ms")
+    if first is None:
+        return [], []
+    paired, slow = [], []
+    for start, (cn, cp) in sorted(canary.get("buckets", {}).items()):
+        if start < first + a.warmup * 1000:
+            continue
+        sn, sp = stable.get("buckets", {}).get(start, (0, None))
+        if cn < a.min_bucket_requests or sn < a.min_bucket_requests or cp is None or sp is None:
+            continue
+        paired.append((start, cp, sp))
+        if cp > max(a.max_p99_ratio * sp, sp + a.min_p99_delta_ms):
+            slow.append((start, cp, sp))
+    return paired, slow
 
 
 def versus_stable(a, canary, stable):
     out = []
     if canary["rate_5xx"] > stable["rate_5xx"] + a.max_5xx_delta:
         out.append(f"5xx rate {canary['rate_5xx']:.2%} vs stable {stable['rate_5xx']:.2%}")
-    c, s = canary.get("p99_ms"), stable.get("p99_ms")
-    if c is not None and s is not None and c > max(a.max_p99_ratio * s, s + a.min_p99_delta_ms):
-        out.append(f"p99 latency {c:.1f} ms vs stable {s:.1f} ms")
+    paired, slow = latency_buckets(a, canary, stable)
+    if len(slow) >= a.min_slow_buckets and 2 * len(slow) >= len(paired):
+        worst = max(slow, key=lambda x: x[1] / max(x[2], 0.001))
+        out.append(f"p99 latency above stable in {len(slow)} of {len(paired)} {a.bucket}s buckets "
+                   f"(worst {worst[1]:.1f} ms vs {worst[2]:.1f} ms)")
     return out
+
+
+def summary(side):
+    return {k: v for k, v in side.items() if k not in ("buckets", "first_ms")}
 
 
 def main():
@@ -94,6 +131,11 @@ def main():
     p.add_argument("--max-5xx-delta", type=float, default=0.01)
     p.add_argument("--max-p99-ratio", type=float, default=2.0)
     p.add_argument("--min-p99-delta-ms", type=float, default=15.0)
+    p.add_argument("--until-ms", type=int, default=0, help="end of the data to read (replaying a past canary from its logs)")
+    p.add_argument("--bucket", type=int, default=10, help="latency comparison bucket, seconds")
+    p.add_argument("--warmup", type=int, default=15, help="seconds of the canary's first traffic left out of the latency check")
+    p.add_argument("--min-bucket-requests", type=int, default=10)
+    p.add_argument("--min-slow-buckets", type=int, default=3)
     p.add_argument("--fast-requests", type=int, default=200,
                    help="canary requests needed before 5xx/latency can fail the canary early")
     a = p.parse_args()
@@ -132,7 +174,7 @@ def main():
         verdict = "rollback"
 
     print(json.dumps({"verdict": verdict, "version": a.version, "reasons": reasons,
-                      "invariants": inv, "canary": canary, "stable": stable}))
+                      "invariants": inv, "canary": summary(canary), "stable": summary(stable)}))
     sys.exit(0 if verdict == "promote" else 1)
 
 

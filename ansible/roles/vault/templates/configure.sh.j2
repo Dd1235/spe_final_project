@@ -30,10 +30,21 @@ for sa in postgres migrate payments-api outbox-relay balance-projector reconcile
     policies="$sa" ttl=1h >/dev/null
 done
 
-# Jenkins reads the Docker Hub token with an AppRole (role_id + secret_id kept in Jenkins).
+# Image signing key: an ECDSA P-256 key inside Vault's Transit engine. Jenkins may ask Vault to
+# sign a digest and may read the public key; the private key is not exportable and never leaves Vault.
+vault secrets list | grep -q '^transit/' || vault secrets enable transit
+vault read transit/keys/tally-cosign >/dev/null 2>&1 || vault write -f transit/keys/tally-cosign type=ecdsa-p256 exportable=false >/dev/null
+
+# Jenkins authenticates with an AppRole (role_id + secret_id kept in Jenkins): it reads the Docker
+# Hub token and signs images.
 vault auth list | grep -q '^approle/' || vault auth enable approle
 vault policy write jenkins - <<'P'
-path "secret/data/tally/dockerhub" { capabilities = ["read"] }
+path "secret/data/tally/dockerhub"     { capabilities = ["read"] }
+path "transit/keys/tally-cosign"       { capabilities = ["read"] }
+path "transit/sign/tally-cosign"       { capabilities = ["update"] }
+path "transit/sign/tally-cosign/*"     { capabilities = ["update"] }
+path "transit/verify/tally-cosign"     { capabilities = ["update"] }
+path "transit/verify/tally-cosign/*"   { capabilities = ["update"] }
 P
 vault write auth/approle/role/jenkins token_policies=jenkins token_ttl=15m secret_id_ttl=0 >/dev/null
-echo "vault configured: kubernetes auth, kv secret/tally/*, roles for 7 service accounts, approle jenkins"
+echo "vault configured: kubernetes auth, kv secret/tally/*, roles for 7 service accounts, approle jenkins, transit key tally-cosign"

@@ -1,0 +1,12 @@
+kyverno_chart_version: 3.10.0      # Kyverno v1.20.0
+kyverno_namespace: kyverno
+# Enforce: unsigned Tally images and unknown images are refused at admission.
+# Audit:   both are allowed and reported; the lab experiments use unsigned local tally:<sha> builds.
+image_policy: Enforce
+signed_image_pattern: "docker.io/{{ image_repo }}*"
+# Everything else that may run in the app namespace.
+allowed_images:
+  - "docker.io/{{ image_repo }}*"
+  - "docker.io/hashicorp/vault:*"          # Vault Agent sidecars added by the injector
+  - "docker.io/library/postgres:*"
+  - "docker.io/apache/kafka:*"

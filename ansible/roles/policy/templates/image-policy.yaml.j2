@@ -1,0 +1,96 @@
+# Supply-chain admission policy for the app namespace.
+#
+# 1. Kyverno ImageValidatingPolicy: every Tally image must carry a cosign signature from the Vault
+#    Transit key and a signed SPDX SBOM attestation. Tags are rewritten to the verified digest, so
+#    the pod runs exactly the bytes that were signed even if the tag is moved later.
+# 2. Kubernetes ValidatingAdmissionPolicy (built in, no webhook): nothing else runs in the
+#    namespace except the images in allowed_images, so "use some other image" is not a way around 1.
+{% set action = 'Deny' if image_policy == 'Enforce' else 'Audit' %}
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: tally-signed-images
+spec:
+  validationActions: [{{ action }}]
+  failurePolicy: Fail
+  webhookConfiguration:
+    timeoutSeconds: 30
+  evaluation:
+    background: { enabled: false }
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: "{{ k8s_namespace }}" }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  matchImageReferences:
+    - glob: "{{ signed_image_pattern }}"
+  validationConfigurations:
+    mutateDigest: true
+    verifyDigest: true
+    required: true
+  attestors:
+    - name: vault
+      cosign:
+        key:
+          hashAlgorithm: sha256
+          data: |
+            {{ cosign_pub.stdout | indent(12) }}
+        ctlog:
+          insecureIgnoreTlog: true
+          insecureIgnoreSCT: true
+  attestations:
+    - name: sbom
+      intoto:
+        type: https://spdx.dev/Document
+  validations:
+    - expression: >-
+        images.containers.map(image, verifyImageSignatures(image, [attestors.vault])).all(e, e > 0)
+      message: "Tally image is not signed by the release key (Vault transit/keys/tally-cosign)"
+    - expression: >-
+        images.containers.map(image, verifyAttestationSignatures(image, attestations.sbom, [attestors.vault])).all(e, e > 0)
+      message: "Tally image has no SBOM attestation signed by the release key"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tally-known-images
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  variables:
+    - name: images
+      expression: >-
+        object.spec.containers.map(c, c.image) +
+        (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : [])
+    - name: allowed
+      expression: >-
+        variables.images.all(i,
+{% for p in allowed_images %}
+          {{ '' if loop.first else '|| ' }}i.matches('^(docker\\.io/)?(library/)?{{ p | regex_replace('^docker\\.io/(library/)?', '') | regex_replace('\\.', '\\\\.') | regex_replace('\\*', '.*') }}$')
+{% endfor %}
+        )
+  validations:
+    - expression: variables.allowed
+      messageExpression: >-
+        'image not allowed in {{ k8s_namespace }}: ' +
+        variables.images.filter(i, true).join(', ') +
+        ' (only signed {{ image_repo }} images and the platform images in the policy may run here)'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tally-known-images
+spec:
+  policyName: tally-known-images
+  validationActions: [{{ 'Deny' if image_policy == 'Enforce' else 'Audit, Warn' }}]
+  matchResources:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: "{{ k8s_namespace }}" }

@@ -2,7 +2,8 @@
 // deployed as a canary and promoted only if the ledger invariants stay clean in Elasticsearch.
 //
 //   Checkout -> Static checks & security scans -> Unit/property tests -> Integration tests
-//   -> Build image -> Trivy -> Push -> Deploy canary -> Canary analysis -> Promote | Roll back
+//   -> Build image -> Trivy -> Push -> Sign & attest SBOM -> Deploy canary -> Canary analysis
+//   -> Promote | Roll back
 //
 // One-time setup (credentials, tools, webhook) is in docs/JENKINS.md.
 
@@ -135,8 +136,25 @@ pipeline {
                 }
                 sh 'docker push "$IMAGE" && docker push "$IMAGE_REPO:latest"'
             }
-            post {
-                always { sh 'docker logout >/dev/null 2>&1 || true' }
+        }
+
+        // Sign the pushed digest with the key in Vault Transit and attach a signed SPDX SBOM. The
+        // cluster's admission policy (ansible/roles/policy) refuses Tally images without both.
+        stage('Sign & attest SBOM') {
+            steps {
+                withCredentials([string(credentialsId: 'vault-role-id', variable: 'VAULT_ROLE_ID'),
+                                 string(credentialsId: 'vault-secret-id', variable: 'VAULT_SECRET_ID')]) {
+                    sh '''
+                        ref=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE" | grep "^$IMAGE_REPO@" | head -1)
+                        test -n "$ref"
+                        echo "$ref" > image-digest.txt
+                        scripts/sign_image.sh "$ref" sbom.spdx.json
+                        cosign verify --key cosign.pub --insecure-ignore-tlog "$ref" >/dev/null
+                        cosign verify-attestation --key cosign.pub --insecure-ignore-tlog --type spdxjson "$ref" >/dev/null
+                        echo "verified signature and SBOM attestation of $ref against cosign.pub"
+                    '''
+                }
+                archiveArtifacts artifacts: 'sbom.spdx.json, image-digest.txt'
             }
         }
 
@@ -216,6 +234,7 @@ pipeline {
             script { notifyByEmail('SUCCESS') }
         }
         cleanup {
+            sh 'docker logout >/dev/null 2>&1 || true'
             cleanWs()
         }
     }

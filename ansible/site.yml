@@ -19,5 +19,8 @@
       tags: [observability]
     - role: datastores
       tags: [datastores]
+    - role: policy
+      when: vault_enabled
+      tags: [policy]
     - role: app
       tags: [app]
