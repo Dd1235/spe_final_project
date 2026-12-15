@@ -1,2 +1,3 @@
 date,git_sha,condition,from_rate,to_rate,ramp,first_scale_out_s,max_replicas,keys,accepted,failed,lost,duplicated,http_5xx,net_errors,p50_ms,p99_ms,max_ms
 2026-12-15T04:59:24Z,6a843dc,hpa,50,400,4m,285,3,101997,101997,0,0,0,0,0,0.79,14.25,158.19
+2026-12-15T05:40:49Z,6a843dc,fixed,50,400,4m,none,2,101998,101998,0,0,0,0,0,0.79,10.8,159.38

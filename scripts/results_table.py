@@ -47,7 +47,6 @@ if e3:
     out += ["**E3: demo bugs in the canary (invariant gate)**", "",
             "| Bug | Runs | Rolled back | Detection after canary ready (s), median [min-max] | Rollback (s) | Canary payments before rollback (median) | Invariant |",
             "|---|---|---|---|---|---|---|"]
-    ng = rows("e3_no_gate.csv")
     for bug in ("fee-rounding", "idempotency-bypass"):
         rs = [r for r in e3 if r["bug"] == bug]
         if not rs:
@@ -58,11 +57,15 @@ if e3:
         inv = sorted({x.split("=")[0].split(": ")[-1] for r in rs for x in r["reasons"].split(", ") if "=" in x})
         rolled = sum(r["verdict"] == "rollback" for r in rs)
         out.append(f"| {bug} | {len(rs)} | {rolled}/{len(rs)} | {statistics.median(d):.0f} [{min(d):.0f}-{max(d):.0f}] | {statistics.median(rb):.0f} | {statistics.median(cp):.0f} | {', '.join(inv)} |")
-    if ng:
-        out += ["", "Ablation, health-check-only pipeline (the bug is promoted to 100% of traffic):", "",
-                "| Bug | Minutes at 100% | Rate (req/s) | Payments written by the bug | Bad payments |", "|---|---|---|---|---|"]
-        for r in ng:
-            out.append(f"| {r['bug']} | {r['minutes']} | {r['rate']} | {r['bug_payments']} | {r['bad_payments']} |")
+    out.append("")
+
+ng = rows("e3_no_gate.csv")
+if ng:
+    out += ["**E3: the demo bugs without the gate** (health-check-only pipeline, bug promoted to 100% of traffic; "
+            "the same bugs through the gate are `fee_float32` and `idem_per_instance` in E6 and E7)", "",
+            "| Bug | Minutes at 100% | Rate (req/s) | Payments written by the bug | Bad payments |", "|---|---|---|---|---|"]
+    for r in ng:
+        out.append(f"| {r['bug']} | {r['minutes']} | {r['rate']} | {r['bug_payments']} | {r['bad_payments']} |")
     out.append("")
 
 e6t = rows("e6_fault_matrix_tests.csv")

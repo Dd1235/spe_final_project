@@ -1,0 +1,3 @@
+date,good_tag,fault,bad_tag,verdict,detect_s,payments_by_version,fee_adjustments,duplicate_reversals,merchant_delta_minor,customer_refunds_minor,plan_s,apply_s,applied,violations_before,violations_after,clean_after_s,replan_findings
+2026-12-15T06:18:07Z,6a843dc,fee_float32,6a843dc-fee_float32-r1-114621,rollback,25.2,531,11,0,-11,0,7.1,6.9,11,10,0,25,0
+2026-12-15T06:19:58Z,6a843dc,idem_per_instance,6a843dc-idem_per_instance-r1-114827,rollback,20.2,579,0,27,-3796162,3910374,7.1,6.9,27,19,0,15,0
