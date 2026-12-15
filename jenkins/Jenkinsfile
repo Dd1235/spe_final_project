@@ -149,7 +149,9 @@ pipeline {
                         test -n "$ref"
                         echo "$ref" > image-digest.txt
                         scripts/sign_image.sh "$ref" sbom.spdx.json
-                        cosign verify --key cosign.pub --insecure-ignore-tlog "$ref" >/dev/null
+                        # The signature is a classic .sig tag; without the flag cosign v3 looks only at
+                        # the referrers bundle (the SBOM attestation) and finds no signature there.
+                        cosign verify --key cosign.pub --insecure-ignore-tlog --new-bundle-format=false "$ref" >/dev/null
                         cosign verify-attestation --key cosign.pub --insecure-ignore-tlog --type spdxjson "$ref" >/dev/null
                         echo "verified signature and SBOM attestation of $ref against cosign.pub"
                     '''

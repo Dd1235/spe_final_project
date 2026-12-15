@@ -100,7 +100,7 @@ stage; `sbom.spdx.json` is archived with the build). The cluster refuses anythin
 ```bash
 REF=$(kubectl --context tally -n tally get pod -l app=payments-api -o jsonpath='{.items[0].spec.containers[0].image}')
 echo "$REF"                                                       # pinned to a digest by the admission policy
-cosign verify --key cosign.pub --insecure-ignore-tlog "$REF" | head -c 300   # signed by the Vault key
+cosign verify --key cosign.pub --insecure-ignore-tlog --new-bundle-format=false "$REF" | head -c 300   # signed by the Vault key
 cosign verify-attestation --key cosign.pub --insecure-ignore-tlog --type spdxjson "$REF" >/dev/null && echo "SBOM ok"
 
 # An image that did not come through the pipeline:
