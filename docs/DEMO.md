@@ -17,6 +17,16 @@ Jenkins http://localhost:8080/job/tally/.
 Vault runs in dev mode (in memory). After a laptop restart run `ansible-playbook site.yml` again before anything
 else; it re-creates the Vault configuration and the pods pick up fresh credentials.
 
+If a pod or migration Job exits with "database credentials not rendered by Vault Agent (is the injector webhook
+healthy?)", the injector's self-signed webhook certificate was rejected (its log shows `tls: bad certificate`). The
+webhook's failure policy is Ignore, so pods are still created, just without the Vault sidecar. Replace the injector
+pod; it generates a new CA and re-registers it. On one node, `rollout restart` cannot schedule the new pod beside the
+old one because of the chart's anti-affinity, so delete the pod instead:
+
+```bash
+kubectl --context tally -n vault delete pod -l app.kubernetes.io/name=vault-agent-injector
+```
+
 ## 1. The running system (1 min)
 
 - Status page: version (git SHA), pod name, the last 20 payments, merchant balances. Refresh a few times: the pod

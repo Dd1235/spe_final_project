@@ -1,0 +1,3 @@
+date,git_sha,bug,minutes,rate,bug_payments,bad_payments
+2026-12-15T04:48:47Z,8c75cab,fee-rounding,2,60,9326,297
+2026-12-15T04:52:27Z,3ed3210,idempotency-bypass,2,60,8745,159

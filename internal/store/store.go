@@ -59,6 +59,13 @@ func Open(ctx context.Context, url, credsFile string, opt Options) (*pgxpool.Poo
 	cfg.MaxConnIdleTime = 2 * time.Minute
 	cfg.HealthCheckPeriod = 15 * time.Second
 	if credsFile != "" {
+		// Vault Agent's init container writes this file before the app starts, so a missing file
+		// means the pod was created without injection (for example the injector webhook's TLS
+		// certificate was rejected and its failurePolicy let the pod through). Retrying cannot fix
+		// that, so fail at once with the reason instead of waiting for a database that never answers.
+		if _, err := ReadCreds(credsFile); err != nil {
+			return nil, fmt.Errorf("database credentials not rendered by Vault Agent (is the injector webhook healthy?): %w", err)
+		}
 		cfg.BeforeConnect = func(_ context.Context, cc *pgx.ConnConfig) error {
 			c, err := ReadCreds(credsFile)
 			if err != nil {

@@ -1,0 +1,2 @@
+date,from_tag,to_tag,payments_rows,journal_entries_rows,rate,migration_sql_ms,migration_job_s,deploy_s,applied,keys,accepted,failed,lost,duplicated,http_5xx,net_errors,p50_ms,p99_ms,max_ms
+2026-12-15T03:54:35Z,529692e,6a843dc,386354,382459,100,205,4.0,28.7,0003_corrections;0004_online_indexes,15001,15001,0,0,0,0,0,1.27,5.96,45.66
