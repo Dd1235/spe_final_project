@@ -25,4 +25,4 @@ avg=$(python3 -c "import sys; v=[int(x) for x in sys.argv[1:]]; print(round(sum(
 csv_row "$RESULTS/e1_rolling_deploys.csv" "date,git_sha,condition,deploys,rate,avg_rollout_s,$SUMMARY_HEADER" \
   "$(date -u +%FT%TZ),$IMAGE_TAG,$COND,$N,$RATE,$avg,$(summary_fields "$s")"
 log "E1 $COND: $(summary_fields "$s")"
-[[ $abl == true ]] && deploy_stable   # restore the normal configuration
+if [[ $abl == true ]]; then deploy_stable; fi   # restore the normal configuration

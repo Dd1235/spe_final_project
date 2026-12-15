@@ -19,3 +19,6 @@ date,base_tag,fault,run,verdict,detect_s,rollback_s,canary_requests,canary_payme
 2026-12-14T09:41:26Z,529692e-n_plus_one,n_plus_one,1,rollback,10.2,6.3,363,340,0,p99 latency 25.3 ms vs stable 6.1 ms
 2026-12-14T09:42:35Z,529692e-n_plus_one,n_plus_one,2,rollback,20.1,6.4,471,565,0,p99 latency 30.2 ms vs stable 6.4 ms
 2026-12-14T09:43:50Z,529692e-n_plus_one,n_plus_one,3,rollback,25.2,6.4,318,478,0,p99 latency 38.8 ms vs stable 5.4 ms
+2026-12-15T03:59:54Z,6a843dc-outbox_after_commit,outbox_after_commit,1,promote,179.7,6.5,3660,3416,0,""
+2026-12-15T04:03:43Z,6a843dc-outbox_after_commit,outbox_after_commit,2,promote,179.8,6.5,3424,3382,0,""
+2026-12-15T04:07:32Z,6a843dc-outbox_after_commit,outbox_after_commit,3,promote,179.8,6.5,3583,3412,0,""
