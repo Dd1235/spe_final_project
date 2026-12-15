@@ -1,6 +1,21 @@
 date,base_tag,fault,run,verdict,detect_s,rollback_s,canary_requests,canary_payments,violations,reasons
-2026-12-14T09:03:59Z,529692e,clean,1,promote,179.9,6.5,3580,3453,0,""
-2026-12-14T09:07:48Z,529692e,clean,2,promote,179.9,6.3,4337,4229,0,""
-2026-12-14T09:11:39Z,529692e,clean,3,promote,179.8,8.0,4056,3917,0,""
-2026-12-14T09:15:29Z,529692e,clean,4,promote,179.2,6.5,4178,3833,0,""
-2026-12-14T09:19:18Z,529692e,clean,5,promote,179.8,6.5,4030,4074,0,""
+2026-12-14T09:03:59Z,529692e,clean,1,promote,179.9,6.5,3580,3453,0,
+2026-12-14T09:07:48Z,529692e,clean,2,promote,179.9,6.3,4337,4229,0,
+2026-12-14T09:11:39Z,529692e,clean,3,promote,179.8,8.0,4056,3917,0,
+2026-12-14T09:15:29Z,529692e,clean,4,promote,179.2,6.5,4178,3833,0,
+2026-12-14T09:19:18Z,529692e,clean,5,promote,179.8,6.5,4030,4074,0,
+2026-12-14T09:23:07Z,529692e,clean,6,promote,179.6,6.5,4031,3767,0,
+2026-12-14T09:26:57Z,529692e,clean,7,promote,179.7,6.5,3095,3113,0,
+2026-12-14T09:30:46Z,529692e,clean,8,promote,179.8,6.5,4002,3985,0,
+2026-12-14T09:31:51Z,529692e-aml_missing_table,aml_missing_table,1,rollback,15.2,6.4,310,313,0,5xx rate 16.77% vs stable 0.00%
+2026-12-14T09:32:50Z,529692e-aml_missing_table,aml_missing_table,2,rollback,10.1,6.2,232,216,0,5xx rate 18.97% vs stable 0.00%
+2026-12-14T09:34:05Z,529692e-aml_missing_table,aml_missing_table,3,rollback,25.2,6.5,332,441,0,5xx rate 20.48% vs stable 0.00%
+2026-12-14T09:35:14Z,529692e-fee_float32,fee_float32,1,rollback,20.2,6.4,697,802,18,invariant violations: I3=18
+2026-12-14T09:36:14Z,529692e-fee_float32,fee_float32,2,rollback,10.1,6.3,209,246,6,invariant violations: I3=6
+2026-12-14T09:37:13Z,529692e-fee_float32,fee_float32,3,rollback,10.1,6.2,270,487,6,invariant violations: I3=6
+2026-12-14T09:38:12Z,529692e-idem_per_instance,idem_per_instance,1,rollback,10.1,6.2,328,378,11,invariant violations: I4=11
+2026-12-14T09:39:17Z,529692e-idem_per_instance,idem_per_instance,2,rollback,15.2,6.4,173,330,6,invariant violations: I4=6
+2026-12-14T09:40:26Z,529692e-idem_per_instance,idem_per_instance,3,rollback,20.2,6.3,186,373,10,invariant violations: I4=10
+2026-12-14T09:41:26Z,529692e-n_plus_one,n_plus_one,1,rollback,10.2,6.3,363,340,0,p99 latency 25.3 ms vs stable 6.1 ms
+2026-12-14T09:42:35Z,529692e-n_plus_one,n_plus_one,2,rollback,20.1,6.4,471,565,0,p99 latency 30.2 ms vs stable 6.4 ms
+2026-12-14T09:43:50Z,529692e-n_plus_one,n_plus_one,3,rollback,25.2,6.4,318,478,0,p99 latency 38.8 ms vs stable 5.4 ms

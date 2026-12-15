@@ -8,7 +8,8 @@ source "$(dirname "$0")/lib.sh"
 RUNS=${1:-3}; CLEAN=${2:-10}; RATE=${3:-60}
 OUT=$RESULTS/e6_fault_matrix_canary.csv
 HDR="date,base_tag,fault,run,verdict,detect_s,rollback_s,canary_requests,canary_payments,violations,reasons"
-FAULTS=($(awk -F, 'NR > 1 && $4 == "none" { print $3 }' "$RESULTS/e6_fault_matrix_tests.csv" | sort -u))
+# FAULTS="a b" overrides the list (e.g. to rerun one fault).
+FAULTS=(${FAULTS:-$(awk -F, 'NR > 1 && $4 == "none" { print $3 }' "$RESULTS/e6_fault_matrix_tests.csv" | sort -u)})
 log "faults that reach the canary: ${FAULTS[*]}"
 
 for f in "${FAULTS[@]}"; do
@@ -30,6 +31,6 @@ run() {  # run <base-tag> <fault> <i>
   log "E6 $2 run $3: $row"
   sleep 30
 }
-for i in $(seq 1 "$CLEAN"); do run "$IMAGE_TAG" clean "$i"; done
-for f in "${FAULTS[@]}"; do for i in $(seq 1 "$RUNS"); do run "$IMAGE_TAG-$f" "$f" "$i"; done; done
+for ((i = 1; i <= CLEAN; i++)); do run "$IMAGE_TAG" clean "$i"; done
+for f in "${FAULTS[@]}"; do for ((i = 1; i <= RUNS; i++)); do run "$IMAGE_TAG-$f" "$f" "$i"; done; done
 k delete job e6 --wait=false >/dev/null 2>&1 || true

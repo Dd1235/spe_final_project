@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # One image carries every Tally binary (payments-api, outbox-relay, balance-projector,
 # reconciler, loadgen, migrate, remediate); each Kubernetes workload picks its command. One image per
 # commit means one tag, one Trivy scan and one push per build, and every service is
