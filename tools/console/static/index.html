@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tally console</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0a2540;--panel:#10304f;--line:#24496e;--ink:#f4f8fb;--mute:#9fb6cc;--sky:#8fd3ff;--pink:#ff5c8a;--ok:#5fe3a1;--warn:#ffd166}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15.5px/1.5 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+a{color:var(--sky)}
+code,.mono,pre{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13px}
+pre{background:#071a2e;border:1px solid var(--line);padding:10px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;margin:8px 0 0;max-height:340px}
+header{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;padding:16px max(3vw,14px);border-bottom:1px solid var(--line)}
+header h1{font-weight:300;font-size:30px;margin:0;letter-spacing:-.01em}
+header h1 b{font-weight:700}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:13.5px;color:var(--mute)}
+.chip b{color:var(--ink)}
+nav{display:flex;gap:4px;overflow-x:auto;padding:8px max(3vw,14px);border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:3}
+nav button{flex:none}
+nav button[aria-selected=true]{background:var(--sky);color:var(--bg);border-color:var(--sky)}
+main{padding:18px max(3vw,14px) 40px;max-width:1400px;margin:0 auto}
+section[hidden]{display:none}
+h2{font-size:22px;margin:4px 0 12px;font-weight:600}
+h3{font-size:16px;margin:0 0 8px;font-weight:700;color:var(--sky)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px}
+.kpi b{display:block;font-size:30px;font-weight:300;line-height:1.1}
+.kpi span{color:var(--mute);font-size:13.5px}
+button{font:inherit;font-weight:600;min-height:40px;padding:6px 14px;border:1px solid var(--sky);background:transparent;color:var(--sky);border-radius:5px;cursor:pointer}
+button:hover{background:#163d63}
+button.hot{border-color:var(--pink);color:var(--pink)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
+button:disabled{opacity:.5;cursor:wait}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin:6px 0}
+label{display:grid;gap:3px;font-size:13px;color:var(--mute)}
+input,select{font:inherit;font-size:16px;min-height:40px;padding:6px 8px;background:#071a2e;color:var(--ink);border:1px solid var(--line);border-radius:5px;width:100%}
+.w-s{width:110px}.w-m{width:170px}.w-l{width:280px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:600;font-size:13px}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+.ok{color:var(--ok)}.bad{color:var(--pink)}.warn{color:var(--warn)}.mute{color:var(--mute)}
+.pill{display:inline-block;border-radius:999px;padding:0 8px;font-size:12.5px;font-weight:700;border:1px solid currentColor}
+.cell{display:inline-block;min-width:44px;text-align:center;border-radius:4px;padding:2px 4px;font-size:13px;font-weight:700}
+.cell.ok{background:#12452f}.cell.bad{background:#5a1830;color:#ffd0dc}
+.stages{display:flex;flex-wrap:wrap;gap:3px}
+.stage{font-size:11.5px;padding:1px 6px;border-radius:3px;background:#173a5c}
+.stage.SUCCESS{background:#12452f}.stage.FAILED{background:#5a1830}.stage.IN_PROGRESS{background:#5c4a12}.stage.NOT_EXECUTED{opacity:.45}
+.ask{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:center;border-bottom:1px solid var(--line);padding:6px 0}
+.flow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13.5px}
+.flow span{border:1px solid var(--line);border-radius:4px;padding:2px 8px}
+.flow i{color:var(--mute);font-style:normal}
+.foot{color:var(--mute);font-size:13px;margin-top:8px}
+@media(max-width:600px){header h1{font-size:24px}.w-l,.w-m{width:100%}}
+</style>
+</head>
+<body>
+<header>
+<h1><b>Tally</b> console</h1>
+<div class="chips" id="hdr"><span class="chip">loading…</span></div>
+<div class="chips" id="links"></div>
+</header>
+<nav role="tablist" aria-label="Views">
+<button role="tab" data-t="overview" aria-selected="true">Overview</button>
+<button role="tab" data-t="payments">Payments &amp; ledger</button>
+<button role="tab" data-t="release">Releases &amp; gate</button>
+<button role="tab" data-t="cluster">Cluster &amp; load</button>
+<button role="tab" data-t="security">Vault &amp; signing</button>
+</nav>
+<main>
+
+<section id="tab-overview">
+<div class="kpis" id="kpis"></div>
+<div class="grid">
+<div class="card"><h3>Invariants right now (last 40 s)</h3><div id="ov-inv" class="scroll"></div>
+<p class="foot">I1 entries balance · I2 right entries per payment state · I3 fee correct · I4 no double charge · I5 outbox drains · I6 balances match ledger · I7 every event projected · I8 settled holds leave clearing empty.</p></div>
+<div class="card"><h3>If the TA asks…</h3><div id="asks"></div></div>
+</div>
+</section>
+
+<section id="tab-payments" hidden>
+<div class="grid">
+<div class="card">
+<h3>Charge or authorize</h3>
+<div class="row">
+<label>Customer<input id="c-cust" class="w-s" value="c-0042"></label>
+<label>Merchant<input id="c-merch" class="w-s" value="m-007"></label>
+<label>Amount (₹)<input id="c-amt" class="w-s" inputmode="decimal" value="1250.00"></label>
+<label>Mode<select id="c-mode" class="w-m"><option value="1">charge now</option><option value="0">authorize only (hold)</option></select></label>
+</div>
+<div class="row">
+<label>Idempotency-Key<input id="c-key" class="w-l mono"></label>
+<button id="c-newkey" type="button">New key</button>
+</div>
+<div class="row">
+<button id="c-send" type="button">Send</button>
+<button id="c-retry" type="button">Retry same request</button>
+<button id="c-reuse" type="button" class="hot">Same key, different amount</button>
+</div>
+<pre id="c-out" class="mono">Send a charge. "Retry" resends the same key and body: the API answers 200 with the stored payment (no second charge). A different body under the same key is refused with 422.</pre>
+</div>
+
+<div class="card">
+<h3>Settle a hold</h3>
+<div class="row">
+<label>Payment id<input id="s-id" class="w-l mono"></label>
+<label>Capture amount (₹, empty = all)<input id="s-amt" class="w-s" inputmode="decimal"></label>
+</div>
+<div class="row">
+<button id="s-cap" type="button">Capture</button>
+<button id="s-void" type="button">Void</button>
+<button id="s-again" type="button">Repeat last settle (same key)</button>
+</div>
+<pre id="s-out" class="mono">Authorize a payment first; its id is filled in here. Capture part of it to see the remainder returned to the customer in the same entry. Holds left alone expire after the TTL.</pre>
+</div>
+</div>
+
+<div class="card" style="margin-top:14px">
+<h3>Ledger for one payment</h3>
+<div class="row"><label>Payment id<input id="l-id" class="w-l mono"></label><button id="l-go" type="button">Show</button></div>
+<div id="l-out"><p class="mute">Pick a payment above or from the recent list below.</p></div>
+</div>
+
+<div class="grid" style="margin-top:14px">
+<div class="card"><h3>Recent requests (from the API's logs)</h3><div id="recent" class="scroll"></div></div>
+<div class="card"><h3>Merchant balances (projected from Kafka events)</h3><div id="bal" class="scroll"></div></div>
+</div>
+</section>
+
+<section id="tab-release" hidden>
+<div class="grid">
+<div class="card"><h3>Pipeline runs (Jenkins)</h3>
+<div class="row"><button id="b-run" type="button">Run the pipeline now</button><span class="mute" id="b-msg"></span></div>
+<div id="builds" class="scroll"></div></div>
+<div class="card"><h3>Traffic per release, last 60 s (what the gate compares)</h3><div id="traffic" class="scroll"></div>
+<h3 style="margin-top:14px">Invariants per release</h3><div id="rel-inv" class="scroll"></div></div>
+</div>
+<div class="card" style="margin-top:14px"><h3>Deploy events and repairs</h3><div id="events" class="scroll"></div></div>
+</section>
+
+<section id="tab-cluster" hidden>
+<div class="grid">
+<div class="card"><h3>Workloads</h3><div id="wl" class="scroll"></div>
+<h3 style="margin-top:14px">Autoscaler</h3><div id="hpa"></div></div>
+<div class="card"><h3>Load generator</h3>
+<div class="row">
+<label>Rate (req/s)<input id="g-rate" class="w-s" inputmode="numeric" value="50"></label>
+<label>Minutes<input id="g-min" class="w-s" inputmode="numeric" value="10"></label>
+<label>Two-step share<input id="g-auth" class="w-s" inputmode="decimal" value="0.3"></label>
+<button id="g-start" type="button">Start</button><button id="g-stop" type="button" class="hot">Stop</button>
+</div>
+<div id="g-out"></div>
+<p class="foot">The load generator retries with the same key and audits every accepted payment: lost and duplicated must stay 0 through pod kills and deploys.</p></div>
+</div>
+<div class="card" style="margin-top:14px"><h3>Pods</h3><div id="pods" class="scroll"></div>
+<p class="foot">"Kill" deletes the pod; its controller replaces it. Watch the load generator's lost/duplicated counts and the invariants stay at 0.</p></div>
+</section>
+
+<section id="tab-security" hidden>
+<div class="grid">
+<div class="card"><h3>Database logins issued by Vault</h3><div id="vault" class="scroll"></div>
+<p class="foot">Each pod gets its own one-hour PostgreSQL role from Vault's database engine (shown without the password); the app re-reads the file for every new connection.</p></div>
+<div class="card"><h3>Image signature and SBOM</h3>
+<div class="row"><button id="v-go" type="button">Verify the running image</button></div>
+<div id="v-out"><p class="mute">Checks the digest the pods run against cosign.pub, the public half of the Vault Transit key.</p></div></div>
+</div>
+<div class="card" style="margin-top:14px"><h3>Admission control (dry run: nothing is created)</h3>
+<div class="row">
+<button data-adm="signed" type="button">Pipeline's signed image</button>
+<button data-adm="unsigned" type="button" class="hot">Image pushed without the pipeline</button>
+<button data-adm="foreign" type="button" class="hot">Some other image (nginx)</button>
+<button data-adm="export-key" type="button" class="hot">Try to export the signing key</button>
+</div>
+<div id="adm-out"></div>
+</div>
+</section>
+</main>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const rs=m=>m==null?'':'₹'+(Number(m)/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+const age=s=>s<90?s+'s':s<5400?Math.round(s/60)+'m':Math.round(s/3600)+'h';
+const tm=t=>t?new Date(t).toLocaleTimeString():'';
+async function api(path,body){
+  const r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json().catch(()=>({error:'bad response '+r.status}));
+  if(!r.ok&&j.error)throw new Error(j.error);
+  return j;
+}
+const err=e=>`<p class="bad">${esc(e.message||e)}</p>`;
+async function busy(btn,fn){btn.disabled=true;try{await fn()}finally{btn.disabled=false}}
+const table=(cols,rows)=>`<table><thead><tr>${cols.map(c=>`<th class="${c[2]||''}">${esc(c[0])}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${cols.map(c=>`<td class="${c[2]||''}">${c[1](r)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+const INV=['I1','I2','I3','I4','I5','I6','I7','I8'];
+
+/* ---------- tabs ---------- */
+let tab='overview';
+const loaders={overview:loadOverview,payments:loadPayments,release:loadRelease,cluster:loadCluster,security:loadSecurity};
+function show(t){
+  tab=t;document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-selected',b.dataset.t===t));
+  document.querySelectorAll('main>section').forEach(s=>s.hidden=s.id!=='tab-'+t);window.scrollTo(0,0);
+  if(location.hash!=='#'+t)history.replaceState(null,'','#'+t);
+  loaders[t]();
+}
+document.querySelector('nav').onclick=e=>{const b=e.target.closest('button');if(b)show(b.dataset.t)};
+window.addEventListener('hashchange',()=>{const t=location.hash.slice(1);if(loaders[t]&&t!==tab)show(t)});
+
+/* ---------- header ---------- */
+let ov=null;
+async function header(){
+  try{
+    ov=await api('/api/overview');
+    const api_=ov.Workloads.find(w=>w.Name==='payments-api')||{};
+    const canary=ov.Workloads.find(w=>w.Name==='payments-api-canary');
+    const ready=ov.Pods.filter(p=>p.Ready).length;
+    $('#hdr').innerHTML=`<span class="chip">serving <b class="mono">${esc(api_.Version||'?')}</b></span>`+
+      (canary&&canary.Replicas?`<span class="chip">canary <b class="mono">${esc(canary.Version)}</b></span>`:'')+
+      `<span class="chip">pods ready <b>${ready}/${ov.Pods.length}</b></span>`+
+      (ov.HPA?`<span class="chip">API replicas <b>${ov.HPA.current}</b> (HPA ${ov.HPA.min}–${ov.HPA.max})</span>`:'');
+  }catch(e){$('#hdr').innerHTML=`<span class="chip bad">${esc(e.message)}</span>`}
+}
+api('/api/config').then(c=>{
+  $('#links').innerHTML=[['Status page',c.status],['Kibana',c.kibana],['Jenkins',c.jenkins],['GitHub',c.github],['Docker Hub',c.dockerhub]]
+    .map(([n,u])=>`<a class="chip" href="${esc(u)}" target="_blank" rel="noopener">${n}</a>`).join('');
+});
+
+/* ---------- overview ---------- */
+const ASKS=[
+ ['Show a payment and its double-entry postings','payments','c-send'],
+ ['What happens if the client retries?','payments','c-retry'],
+ ['Show authorize, then a partial capture','payments','c-mode'],
+ ['Which version is live, and what did the last pipeline do?','release','builds'],
+ ['How does the gate decide? Show it per release','release','traffic'],
+ ['Kill a pod while traffic runs','cluster','pods'],
+ ['Show the HPA scaling','cluster','g-start'],
+ ['Where do the database passwords come from?','security','vault'],
+ ['Can someone deploy an image that skipped the pipeline?','security','adm-out'],
+ ['Show the logs and dashboards','link','kibana'],
+];
+$('#asks').innerHTML=ASKS.map((a,i)=>`<div class="ask"><span>${esc(a[0])}</span><button type="button" data-ask="${i}">Go</button></div>`).join('');
+$('#asks').onclick=e=>{const b=e.target.closest('button');if(!b)return;const a=ASKS[+b.dataset.ask];
+  if(a[1]==='link'){const k=[...document.querySelectorAll('#links a')].find(x=>x.textContent==='Kibana');if(k)k.click();return}
+  show(a[1]);setTimeout(()=>{const el=document.getElementById(a[2]);if(el){el.scrollIntoView({block:'center'});if(el.focus)el.focus()}},150)};
+
+function invMatrix(inv,versions){
+  const vs=versions||Object.keys(inv).sort((a,b)=>a==='global'?1:b==='global'?-1:a.localeCompare(b));
+  if(!vs.length)return '<p class="mute">No reconciler results in the last 40 s.</p>';
+  return table([['release',v=>`<span class="mono">${esc(v)}</span>`],...INV.map(i=>[i,v=>{const r=(inv[v]||{})[i];
+    return r?`<span class="cell ${r.violations>0?'bad':'ok'}" title="${esc(r.checked)} checked">${esc(r.violations)}</span>`:'<span class="mute">·</span>'}])],vs);
+}
+async function loadOverview(){
+  try{
+    const [inv,load,traffic]=await Promise.all([api('/api/invariants'),api('/api/load'),api('/api/traffic')]);
+    const viol=Object.values(inv).flatMap(v=>Object.values(v)).reduce((s,r)=>s+(r.violations||0),0);
+    const st=load.stats;const req=(traffic||[]).reduce((s,r)=>s+r.requests,0);
+    $('#kpis').innerHTML=[
+      [viol,'invariant violations now',viol?'bad':'ok'],
+      [req,'charges in the last minute',''],
+      [st?Math.round(st.rate):'off','load generator req/s',''],
+      [st?`${st.lost_total}/${st.duplicated_total}`:'–','lost / duplicated (audited)',st&&(st.lost_total||st.duplicated_total)?'bad':'ok'],
+      [ov&&ov.HPA?ov.HPA.current:'–','payments-api pods',''],
+    ].map(k=>`<div class="kpi"><b class="${k[2]}">${esc(k[0])}</b><span>${esc(k[1])}</span></div>`).join('');
+    $('#ov-inv').innerHTML=invMatrix(inv);
+  }catch(e){$('#kpis').innerHTML=err(e)}
+}
+
+/* ---------- payments ---------- */
+const newKey=()=>'viva-'+Math.random().toString(36).slice(2,10);
+$('#c-key').value=newKey();
+$('#c-newkey').onclick=()=>{$('#c-key').value=newKey()};
+const paise=s=>Math.round(parseFloat(String(s).replace(/,/g,''))*100);
+let last=null;
+async function send(btn,body){
+  await busy(btn,async()=>{
+    try{
+      const r=await api('/api/charge',body);last=body;
+      const p=typeof r.body==='object'?r.body:{};
+      const verdict=r.http===201?'<b class="ok">201 Created</b>: a new payment':r.http===200&&r.replayed?'<b class="ok">200 OK, Idempotent-Replayed</b>: the stored payment, no second charge':r.http===422?'<b class="bad">422</b>: same key, different request: refused':`<b class="warn">${r.http}</b>`;
+      $('#c-out').innerHTML=`${verdict} (${r.ms} ms)\n\n${esc(JSON.stringify(r.body,null,2))}`;
+      if(p.id){$('#l-id').value=p.id;loadLedger();if(p.status==='authorized'){$('#s-id').value=p.id}}
+    }catch(e){$('#c-out').textContent=e.message}
+  });
+}
+const form=()=>({key:$('#c-key').value.trim(),customer_id:$('#c-cust').value.trim(),merchant_id:$('#c-merch').value.trim(),amount_minor:paise($('#c-amt').value),capture:$('#c-mode').value==='1'});
+$('#c-send').onclick=e=>send(e.currentTarget,form());
+$('#c-retry').onclick=e=>{if(!last){$('#c-out').textContent='Send a request first.';return}send(e.currentTarget,last)};
+$('#c-reuse').onclick=e=>{if(!last){$('#c-out').textContent='Send a request first.';return}send(e.currentTarget,{...last,amount_minor:last.amount_minor+100})};
+
+let lastSettle=null;
+async function settle(btn,body){
+  await busy(btn,async()=>{
+    try{const r=await api('/api/settle',body);lastSettle=body;
+      $('#s-out').innerHTML=`<b class="${r.http<300?'ok':'bad'}">${r.http}</b>${r.replayed?' (replayed: same key, same outcome)':''}\n\n${esc(JSON.stringify(r.body,null,2))}`;
+      $('#l-id').value=body.id;loadLedger();
+    }catch(e){$('#s-out').textContent=e.message}
+  });
+}
+$('#s-cap').onclick=e=>{const a=$('#s-amt').value.trim();settle(e.currentTarget,{id:$('#s-id').value.trim(),action:'capture',key:'cap-'+newKey(),amount_minor:a?paise(a):null})};
+$('#s-void').onclick=e=>settle(e.currentTarget,{id:$('#s-id').value.trim(),action:'void',key:'void-'+newKey()});
+$('#s-again').onclick=e=>{if(lastSettle)settle(e.currentTarget,lastSettle);else $('#s-out').textContent='Capture or void first.'};
+
+async function loadLedger(){
+  const id=$('#l-id').value.trim();if(!id)return;
+  $('#l-out').innerHTML='<p class="mute">Reading PostgreSQL…</p>';
+  try{
+    const r=await api('/api/ledger?id='+encodeURIComponent(id));
+    if(!r.payment){$('#l-out').innerHTML='<p class="warn">No such payment.</p>';return}
+    const p=r.payment;
+    const head=`<p><b>${esc(p.status)}</b> · ${rs(p.amount_minor)} from <span class="mono">${esc(p.customer_id)}</span> to <span class="mono">${esc(p.merchant_id)}</span> · fee ${rs(p.fee_minor)}${p.captured_minor!=null?` · captured ${rs(p.captured_minor)}`:''} · written by <span class="mono">${esc(p.app_version)}</span>${p.settled_version?`, settled by <span class="mono">${esc(p.settled_version)}</span>`:''}${p.authorized_until&&p.status==='authorized'?` · hold expires ${tm(p.authorized_until)}`:''}</p>`;
+    const entries=r.entries.map(e=>{const sum=(e.postings||[]).reduce((s,x)=>s+x.amount,0);
+      return `<h3 style="margin-top:10px">${esc(e.kind)} entry <span class="mute mono">${esc(String(e.id).slice(0,8))} · ${tm(e.created_at)}</span></h3>`+
+      table([['account',x=>`<span class="mono">${esc(x.account)}</span>`],['amount',x=>`<span class="${x.amount<0?'bad':'ok'}">${x.amount<0?'−':'+'}${rs(Math.abs(x.amount))}</span>`,'num']],e.postings||[])+
+      `<p class="foot">Sum of postings: <b class="${sum===0?'ok':'bad'}">${rs(sum)}</b> (a database trigger refuses any entry that does not sum to zero)</p>`}).join('')||'<p class="mute">No journal entry (declined payments write none).</p>';
+    const ev=r.events.map(e=>`<div class="flow"><span class="mono">${esc(e.type)}</span><i>outbox ${tm(e.created_at)}</i>→<span>${e.published_at?'Kafka '+tm(e.published_at):'<span class="warn">waiting for relay</span>'}</span>→<span>${e.processed_at?'projector '+tm(e.processed_at):'<span class="warn">not yet projected</span>'}</span></div>`).join('')||'<p class="mute">No events.</p>';
+    const cor=r.corrections.length?'<h3 style="margin-top:10px">Corrections</h3>'+table([['kind',c=>esc(c.kind)],['bad release',c=>`<span class="mono">${esc(c.bad_version)}</span>`],['reason',c=>esc(c.reason)]],r.corrections):'';
+    $('#l-out').innerHTML=head+entries+'<h3 style="margin-top:12px">Events (transactional outbox → Kafka → balance projector)</h3>'+ev+cor;
+  }catch(e){$('#l-out').innerHTML=err(e)}
+}
+$('#l-go').onclick=loadLedger;
+async function loadPayments(){
+  try{
+    const [rec,bal]=await Promise.all([api('/api/recent'),api('/api/balances')]);
+    $('#recent').innerHTML=table([['time',r=>tm(r['@timestamp'])],['payment',r=>`<a href="#" data-pid="${esc(r.payment_id)}" class="mono">${esc(String(r.payment_id).slice(0,8))}</a>`],
+      ['route',r=>{const x=String(r.route||'');return esc(x.endsWith('/capture')?'capture':x.endsWith('/void')?'void':'charge')}],['result',r=>`${esc(r.status)} ${esc(r.payment_status||'')}`],['release',r=>`<span class="mono">${esc(r.app_version)}</span> ${esc(r.track||'')}`],['ms',r=>Number(r.latency_ms).toFixed(1),'num']],rec);
+    $('#bal').innerHTML=table([['merchant',b=>`<span class="mono">${esc(b.merchant_id)}</span>`],['balance',b=>rs(b.balance_minor),'num'],['updated',b=>tm(b.updated_at)]],bal);
+  }catch(e){$('#recent').innerHTML=err(e)}
+}
+$('#recent').onclick=e=>{const a=e.target.closest('a[data-pid]');if(!a)return;e.preventDefault();$('#l-id').value=a.dataset.pid;loadLedger();$('#l-out').scrollIntoView({block:'start'})};
+
+/* ---------- releases ---------- */
+async function loadRelease(){
+  const [b,t,inv,ev]=await Promise.allSettled([api('/api/builds'),api('/api/traffic'),api('/api/invariants'),api('/api/events')]);
+  $('#builds').innerHTML=b.status==='fulfilled'?table([['build',r=>`<a href="${esc(b.value.url+r.id+'/')}" target="_blank" rel="noopener">#${esc(r.id)}</a>`],
+    ['result',r=>`<span class="${r.status==='SUCCESS'?'ok':r.status==='IN_PROGRESS'?'warn':'bad'}">${esc(r.status)}</span>`],['started',r=>tm(r.startTimeMillis)],['min',r=>(r.durationMillis/60000).toFixed(1),'num'],
+    ['stages',r=>`<div class="stages">${r.stages.map(s=>`<span class="stage ${esc(s.status)}" title="${esc(s.status)} ${Math.round(s.durationMillis/1000)}s">${esc(s.name)}</span>`).join('')}</div>`]],b.value.runs):err(b.reason);
+  $('#traffic').innerHTML=t.status==='fulfilled'?(t.value&&t.value.length?table([['release',r=>`<span class="mono">${esc(r.version)}</span>`],['track',r=>esc(r.track)],['requests',r=>r.requests,'num'],
+    ['5xx',r=>`<span class="${r.errors5xx?'bad':''}">${r.errors5xx}</span>`,'num'],['p50 ms',r=>r.p50==null?'':r.p50.toFixed(1),'num'],['p99 ms',r=>r.p99==null?'':r.p99.toFixed(1),'num']],t.value):'<p class="mute">No charges in the last minute: start the load generator (Cluster tab).</p>'):err(t.reason);
+  $('#rel-inv').innerHTML=inv.status==='fulfilled'?invMatrix(inv.value):err(inv.reason);
+  $('#events').innerHTML=ev.status==='fulfilled'?table([['time',r=>`${new Date(r['@timestamp']).toLocaleString()}`],['what',r=>{
+      if(r.msg==='deploy_event')return `<b class="${r.event==='rollback'||r.event==='build_failed'?'bad':r.event==='promoted'?'ok':''}">${esc(r.event)}</b>`;
+      return `<b class="warn">${esc(r.msg.replace('_',' '))}</b>`}],
+    ['release',r=>`<span class="mono">${esc(r.app_version&&r.msg==='deploy_event'?r.app_version:r.bad_version||'')}</span>`],['build',r=>esc(r.build||'')],
+    ['detail',r=>esc(r.reason||(r.msg!=='deploy_event'?`${r.payments_by_version??''} payments by the release; ${r.fee_adjustments??0} fee adjustments, ${r.duplicate_reversals??0} reversals, ${r.hold_releases??0} hold releases${r.applied!=null?`; applied ${r.applied}`:''}`:''))]],ev.value):err(ev.reason);
+}
+$('#b-run').onclick=e=>busy(e.currentTarget,async()=>{try{await api('/api/builds',{});$('#b-msg').textContent='Queued. It appears in the table within a few seconds.';setTimeout(loadRelease,4000)}catch(x){$('#b-msg').textContent=x.message}});
+
+/* ---------- cluster ---------- */
+async function loadCluster(){
+  await header();if(!ov)return;
+  $('#wl').innerHTML=table([['workload',w=>`${esc(w.Name)} <span class="mute">${esc(w.Kind==='StatefulSet'?'stateful':'')}</span>`],['ready',w=>`<span class="${w.Ready<w.Replicas?'warn':'ok'}">${w.Ready}/${w.Replicas}</span>`,'num'],
+    ['image',w=>`<span class="mono" title="${esc(w.Image)}">${esc(w.Image.replace(/@sha256:(.{12}).*/,'@sha256:$1…'))}</span>`]],ov.Workloads);
+  const h=ov.HPA;
+  $('#hpa').innerHTML=h?`<p>${esc(h.name)}: <b>${h.current}</b> running, wants <b>${h.desired}</b> (min ${h.min}, max ${h.max}); app-container CPU <b>${h.cpu<0?'?':h.cpu+'%'}</b> of request, target 60%.</p>`:'<p class="mute">No HPA.</p>';
+  $('#pods').innerHTML=table([['pod',p=>`<span class="mono">${esc(p.Name)}</span>`],['release',p=>`<span class="mono">${esc(p.Version||'')}</span> ${esc(p.Track||'')}`],
+    ['state',p=>`<span class="${p.Ready?'ok':'warn'}">${esc(p.Ready?'ready':p.Phase)}</span>`],['restarts',p=>p.Restarts,'num'],['age',p=>age(p.AgeS),'num'],['Vault',p=>p.Sidecar?'sidecar':'',''],
+    ['',p=>/^(payments-api|outbox-relay|balance-projector|reconciler|kafka-0|postgres-0)/.test(p.Name)?`<button type="button" class="hot" data-kill="${esc(p.Name)}">Kill</button>`:'']],ov.Pods.filter(p=>p.App!=='loadgen'||p.Phase==='Running'));
+  loadLoad();
+}
+$('#pods').onclick=e=>{const b=e.target.closest('button[data-kill]');if(!b)return;
+  busy(b,async()=>{try{await api('/api/kill',{pod:b.dataset.kill});b.textContent='killed';setTimeout(loadCluster,1500)}catch(x){b.textContent=x.message}})};
+async function loadLoad(){
+  try{const l=await api('/api/load');const s=l.stats;
+    $('#g-out').innerHTML=(l.action?`<p class="mute">${esc(l.action)}</p>`:'')+(s?table([['rate',x=>Math.round(x.rate)+' req/s'],['accepted',x=>x.accepted_total,'num'],['failed',x=>x.failed_total,'num'],
+      ['lost',x=>`<b class="${x.lost_total?'bad':'ok'}">${x.lost_total}</b>`,'num'],['duplicated',x=>`<b class="${x.duplicated_total?'bad':'ok'}">${x.duplicated_total}</b>`,'num'],['p99 ms',x=>Number(x.p99_ms).toFixed(1),'num']],[s]):'<p class="mute">Not running.</p>');
+  }catch(e){$('#g-out').innerHTML=err(e)}
+}
+$('#g-start').onclick=e=>busy(e.currentTarget,async()=>{try{await api('/api/load',{rate:+$('#g-rate').value,minutes:+$('#g-min').value,auth_share:+$('#g-auth').value});loadLoad()}catch(x){$('#g-out').innerHTML=err(x)}});
+$('#g-stop').onclick=e=>busy(e.currentTarget,async()=>{try{await api('/api/load',{stop:true});loadLoad()}catch(x){$('#g-out').innerHTML=err(x)}});
+
+/* ---------- security ---------- */
+async function loadSecurity(){
+  try{const v=await api('/api/vault');
+    $('#vault').innerHTML=table([['service',r=>esc(r.Service)],['PostgreSQL role',r=>r.Error?`<span class="warn">${esc(r.Error)}</span>`:`<span class="mono">${esc(r.Username)}</span>`],
+      ['valid until',r=>{if(!r.ValidUntil)return'';const left=(new Date(r.ValidUntil.replace(' ','T').replace(/\+00$/,'Z'))-Date.now())/60000;return `${tm(r.ValidUntil.replace(' ','T').replace(/\+00$/,'Z'))} <span class="${left<5?'bad':'mute'}">(${left<0?'expired':Math.round(left)+' min'})</span>`}]],v);
+  }catch(e){$('#vault').innerHTML=err(e)}
+}
+$('#v-go').onclick=e=>busy(e.currentTarget,async()=>{$('#v-out').innerHTML='<p class="mute">Running cosign against Docker Hub…</p>';
+  try{const r=await api('/api/verify',{});
+    $('#v-out').innerHTML=`<p class="mono">${esc(r.image)}</p><p>Signature: <b class="${r.signature?'ok':'bad'}">${r.signature?'verified':'FAILED'}</b> · SBOM attestation: <b class="${r.sbom?'ok':'bad'}">${r.sbom?'verified':'FAILED'}</b></p>`+
+      (r.signed?`<pre>${esc(JSON.stringify(r.signed,null,2))}</pre>`:'')+(r.signature_error?`<pre>${esc(r.signature_error)}</pre>`:'')+(r.sbom_error?`<pre>${esc(r.sbom_error)}</pre>`:'');
+  }catch(x){$('#v-out').innerHTML=err(x)}});
+document.querySelectorAll('[data-adm]').forEach(b=>b.onclick=()=>busy(b,async()=>{
+  $('#adm-out').innerHTML='<p class="mute">Asking the API server…</p>';
+  try{const r=await api('/api/admission',{case:b.dataset.adm});
+    $('#adm-out').innerHTML=`<p>${esc(r.image||'transit/export/signing-key/tally-cosign')}: <b class="${r.admitted?'ok':'bad'}">${r.admitted?(r.case==='export-key'?'EXPORTED':'admitted'):'refused'}</b></p><pre>${esc(r.output)}</pre>`;
+  }catch(x){$('#adm-out').innerHTML=err(x)}}));
+
+/* ---------- start, refresh ---------- */
+header();
+show(loaders[location.hash.slice(1)]?location.hash.slice(1):'overview');
+setInterval(()=>{if(document.hidden)return;header();if(tab!=='payments'&&tab!=='security')loaders[tab]()},5000);
+setInterval(()=>{if(!document.hidden&&tab==='payments')loadPayments()},10000);
+}
+</script>
+</body>
+</html>

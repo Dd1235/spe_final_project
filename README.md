@@ -242,6 +242,27 @@ deploy, or (latency, 5xx) write nothing wrong.
   so rotated credentials are picked up without restarts. Postgres itself gets its admin password from Vault KV.
   No password appears in any manifest, ConfigMap or Secret.
 
+## Operator console
+
+`scripts/console.sh` starts a small web console on http://127.0.0.1:8099 (`tools/console`: Go, one embedded page,
+no dependencies beyond the module). It shows the whole system on one page and runs the usual demonstrations without a
+terminal:
+
+- **Payments & ledger**: send a charge or an authorization with an Idempotency-Key, retry it (200, replayed), reuse
+  the key with a different body (422), capture part of a hold or void it, and open any payment's journal entries and
+  postings (with their zero sum) and its event trail: outbox row → published to Kafka → applied by the projector.
+- **Releases & gate**: Jenkins runs with every stage, a "run the pipeline" button, deploy events and repairs, and the
+  numbers the gate compares: traffic, 5xx and p50/p99 per release and track, and invariants I1–I8 per release.
+- **Cluster & load**: workloads (digest-pinned images), the HPA's CPU and replicas, pods with a Kill button, and the
+  load generator (start, stop, live accepted/lost/duplicated).
+- **Vault & signing**: each service's current Vault-issued PostgreSQL role and its expiry, `cosign verify` of the
+  running digest, and admission dry runs (the signed image is admitted; an unsigned push, a foreign image and an
+  attempt to export the signing key are refused).
+
+It runs on the operator's machine, not in the cluster: it calls kubectl, cosign and Ansible with fixed arguments and
+validated input, reads Elasticsearch and Jenkins, and reaches the API through its own `kubectl port-forward`. It
+listens on 127.0.0.1 and refuses requests whose Host or Origin is not local, so another web page cannot drive it.
+
 ## Logging and the dashboard
 
 Every service logs JSON (`log/slog`): `ts, level, msg, service, app_version, pod, request_id, payment_id,
@@ -390,13 +411,14 @@ Jenkins setup and the webhook: [docs/JENKINS.md](docs/JENKINS.md). Evaluation wa
 cmd/{payments-api,outbox-relay,balance-projector,reconciler,loadgen,migrate,remediate}/
 internal/{fees,ledger,idempotency,payments,outbox,projector,reconciler,remediation,faults,httpapi,events,store,loadgen,...}/
 migrations/                 SQL schema and least-privilege roles (embedded in the binaries)
+tools/console/              operator console for demos (runs on the laptop; not in the image)
 web/templates/              status page
 deploy/k8s/                 Jinja-templated manifests rendered by Ansible
 ansible/                    site.yml, deploy.yml, loadgen.yml, remediate.yml, roles/, encrypted secrets
 elk/                        docker-compose, Logstash pipeline, index template, Kibana dashboard
 jenkins/Jenkinsfile
 scripts/                    canary gate, deploy events, Vault helpers, Kibana generator, experiments/
-results/                    experiment CSVs
+results/                    experiment CSVs and the Jenkins build history
 Dockerfile, docker-compose.yml
 ```
 

@@ -11,7 +11,28 @@ minikube -p tally service payments-api -n tally --url   # keep this terminal ope
 ngrok http 127.0.0.1:8080 --url=<your-ngrok-domain>    # webhook
 ```
 
-Open in the browser: the status page URL, Kibana http://localhost:5601/app/dashboards#/view/tally-ops,
+Then start the operator console and open http://127.0.0.1:8099:
+
+```bash
+scripts/console.sh        # needs kubectl, cosign and ansible-playbook on PATH; reads the Jenkins password from ~/.jenkins
+```
+
+Every step below can be shown from the console without a terminal; the commands are kept here for when a TA asks
+how it works underneath. Its overview has an "If the TA asks…" list that jumps to the right place:
+
+| Question | Console |
+|---|---|
+| Show a payment and its double-entry postings | Payments & ledger → Send, then the ledger view (entries, postings summing to 0, outbox → Kafka → projector times) |
+| What if the client retries? | "Retry same request" → 200, `Idempotent-Replayed`; "Same key, different amount" → 422 |
+| Authorize and capture | Mode "authorize only", then Capture with a smaller amount: one entry returns the rest to the customer |
+| Which version is live, what did the pipeline do? | Header chips; Releases & gate → Jenkins runs with every stage, deploy events, "Run the pipeline now" |
+| How does the gate decide? | Releases & gate → traffic per release and track (requests, 5xx, p50/p99) and invariants per release |
+| Kill a pod under load | Cluster & load → Start load, then Kill on any Tally pod; lost/duplicated stay 0 |
+| HPA | Cluster & load → load at 300+ req/s; the autoscaler line shows CPU and replicas |
+| Vault | Vault & signing → each service's current PostgreSQL role and when it expires |
+| Unsigned image | Vault & signing → admission dry runs (signed admitted; unsigned, foreign refused; key export refused) and "Verify the running image" |
+
+Also open: the status page (link in the console header), Kibana http://localhost:5601/app/dashboards#/view/tally-ops,
 Jenkins http://localhost:8080/job/tally/.
 
 Vault runs in dev mode (in memory). After a laptop restart run `ansible-playbook site.yml` again before anything
