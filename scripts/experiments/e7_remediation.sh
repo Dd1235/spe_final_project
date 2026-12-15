@@ -31,7 +31,7 @@ remediate() {
   local extra=()
   [[ $2 == apply ]] && extra=(-e remediate_apply=true -e "remediate_reason=E7 experiment, run $(date +%s)")
   local job="e7-$2-$(date +%H%M%S)"
-  (cd "$ROOT/ansible" && ansible-playbook remediate.yml -e bad_version="$1" -e remediate_job_name="$job" "${extra[@]}" >/dev/null)
+  (cd "$ROOT/ansible" && ansible-playbook remediate.yml -e bad_version="$1" -e remediate_job_name="$job" ${extra[@]+"${extra[@]}"} >/dev/null)
   k logs "job/$job" -c remediate | grep -E '"msg":"remediation_(plan|applied)"' | tail -1
 }
 

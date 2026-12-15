@@ -31,7 +31,7 @@ log "waiting 150s for the pipeline to settle"
 sleep 150
 unprojected=$(psql_q "select count(*) from payments p where p.created_at >= '$start_ts' and not exists (select 1 from processed_events pe where pe.payment_id = p.id)")
 lag=$(psql_q "select coalesce(round(extract(epoch from max(published_at - created_at))*1000), 0) from outbox where created_at >= '$start_ts'")
-unknown=$(python3 -c 'import json,sys; s=json.loads(sys.argv[1]); print(f"{s.get(\"unknown_outcome\", \"\")},{s.get(\"unknown_committed\", \"\")}")' "$s")
+unknown=$(python3 -c 'import json,sys; s=json.loads(sys.argv[1]); print("%s,%s" % (s.get("unknown_outcome", ""), s.get("unknown_committed", "")))' "$s")
 csv_row "$RESULTS/e2_chaos.csv" "date,git_sha,condition,seed,minutes,rate,pods_killed,victims,events_lost,outbox_lag_max_ms,unknown_outcome,unknown_committed,$SUMMARY_HEADER" \
   "$(date -u +%FT%TZ),$IMAGE_TAG,$COND,$SEED,$MIN,$RATE,$kills,\"${hit# }\",$unprojected,$lag,$unknown,$(summary_fields "$s")"
 log "E2 $COND: kills=$kills events_lost=$unprojected outbox_lag_max=${lag}ms $(summary_fields "$s")"
